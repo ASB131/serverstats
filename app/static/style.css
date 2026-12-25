@@ -200,7 +200,60 @@ tr.child-row td:first-child { padding-left: 28px; }
 .table-wrap thead th { top: 0; }
 #conn-summary, #proc-summary { margin-bottom: 12px; }
 #temps-chart { height: 220px; margin-top: 4px; }
-#cpu-page-hist { height: 180px; }
+#cpu-page-hist { height: 140px; }
+.cpu-overall {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.cpu-overall > div {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  padding: 10px 12px;
+}
+.cpu-overall small { display: block; }
+.cpu-overall strong {
+  display: block;
+  font-size: 1.25rem;
+  margin: 4px 0 2px;
+}
+.cpu-overall strong.warm, .core-tile .warm { color: #c58a12; }
+.cpu-overall strong.hot, .core-tile .hot { color: var(--bad); }
+.cpu-model {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.cpu-cores-panel { margin-bottom: 12px; }
+.core-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 8px;
+}
+.core-tile {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.core-tile-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.78rem;
+}
+.core-tile-usage {
+  font-size: 1.05rem;
+  font-weight: 650;
+  margin-top: 4px;
+}
+.core-tile .usage-bar { margin: 6px 0; height: 6px; }
+.core-tile small { display: block; }
+.cpu-bottom .panel { margin-bottom: 0; }
+.compact-table th, .compact-table td { padding: 6px 8px; }
 .info-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -315,7 +368,7 @@ canvas { width: 100%; display: block; }
 .dir-listen { color: var(--muted); }
 
 @media (max-width: 1180px) {
-  .cards, .split, .history-grid { grid-template-columns: 1fr 1fr; }
+  .cards, .split, .history-grid, .cpu-overall { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 860px) {
   .shell { display: block; }
@@ -327,7 +380,7 @@ canvas { width: 100%; display: block; }
     border-bottom: 1px solid var(--line);
   }
   .sidebar nav { flex-direction: row; }
-  .cards, .split, .history-grid, .fs-row, .info-grid { grid-template-columns: 1fr; }
+  .cards, .split, .history-grid, .fs-row, .info-grid, .cpu-overall { grid-template-columns: 1fr; }
   .fs-stats { text-align: left; }
   main { padding-left: 16px; padding-right: 16px; }
 }

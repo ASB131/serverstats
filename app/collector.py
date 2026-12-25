@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import socket
 import time
 from typing import Any
@@ -527,6 +528,88 @@ class Collector:
             caches.append({"name": f"L{level} {kind}", "size": size})
         return caches
 
+    def _cpu_core_id(self, cpu_name: str, processors: list[dict[str, str]]) -> tuple[int, int]:
+        topology = os.path.join(HOST_SYS, "devices", "system", "cpu", cpu_name, "topology")
+        package_id = 0
+        core_id = int(cpu_name[3:]) if cpu_name[3:].isdigit() else 0
+        try:
+            package_id = int(_read_text(os.path.join(topology, "physical_package_id")).strip())
+        except (OSError, ValueError):
+            pass
+        try:
+            core_id = int(_read_text(os.path.join(topology, "core_id")).strip())
+            return package_id, core_id
+        except (OSError, ValueError):
+            pass
+        index = cpu_name[3:] if cpu_name[3:].isdigit() else ""
+        match = next((item for item in processors if item.get("processor") == index), None) or {}
+        try:
+            package_id = int(match.get("physical id") or package_id)
+        except ValueError:
+            pass
+        try:
+            core_id = int(match.get("core id") or core_id)
+        except ValueError:
+            pass
+        return package_id, core_id
+
+    def _cpu_hwmon_temps(self) -> dict[str, Any]:
+        package_temps: dict[int, float] = {}
+        core_temps: dict[tuple[int, int], float] = {}
+        hwmon_root = os.path.join(HOST_SYS, "class", "hwmon")
+        try:
+            chips = os.listdir(hwmon_root)
+        except OSError:
+            chips = []
+        cpu_chips = {"coretemp", "k10temp", "zenpower", "cpu_thermal", "soc_thermal"}
+        for chip in chips:
+            base = os.path.join(hwmon_root, chip)
+            try:
+                chip_name = _read_text(os.path.join(base, "name")).strip()
+            except OSError:
+                continue
+            if chip_name not in cpu_chips:
+                continue
+            package_id = 0
+            try:
+                entries = os.listdir(base)
+            except OSError:
+                continue
+            labeled: list[tuple[str, float]] = []
+            for entry in entries:
+                if not (entry.startswith("temp") and entry.endswith("_input")):
+                    continue
+                prefix = entry[: -len("_input")]
+                try:
+                    celsius = int(_read_text(os.path.join(base, entry)).strip()) / 1000.0
+                except (OSError, ValueError):
+                    continue
+                try:
+                    label = _read_text(os.path.join(base, f"{prefix}_label")).strip()
+                except OSError:
+                    label = prefix
+                labeled.append((label, celsius))
+            for label, _celsius in labeled:
+                package_match = re.search(r"Package id\s+(\d+)", label, re.I)
+                if package_match:
+                    package_id = int(package_match.group(1))
+                    break
+            for label, celsius in labeled:
+                core_match = re.search(r"Core\s+(\d+)", label, re.I)
+                if core_match:
+                    core_temps[(package_id, int(core_match.group(1)))] = celsius
+                    continue
+                if re.search(r"Package id|Tctl|Tdie|Tccd", label, re.I) or label in {"temp1", "temp2"}:
+                    if re.search(r"Package id|Tctl|Tdie", label, re.I) or chip_name != "coretemp":
+                        current = package_temps.get(package_id)
+                        package_temps[package_id] = celsius if current is None else max(current, celsius)
+        package = None
+        if package_temps:
+            package = max(package_temps.values())
+        elif core_temps:
+            package = max(core_temps.values())
+        return {"package": package, "packages": package_temps, "cores": core_temps}
+
     def _cpu_freq(self, cpu_name: str) -> dict[str, Any]:
         base = os.path.join(HOST_SYS, "devices", "system", "cpu", cpu_name, "cpufreq")
         info = {"freq_mhz": None, "min_mhz": None, "max_mhz": None, "governor": ""}
@@ -550,6 +633,7 @@ class Collector:
         static = self._cpu_static_info()
         usage = self._per_cpu_usage()
         processors = self._read_cpuinfo()
+        temps = self._cpu_hwmon_temps()
         cores: list[dict[str, Any]] = []
         names = sorted(usage, key=lambda name: int(name[3:]) if name[3:].isdigit() else 0)
         if not names:
@@ -564,17 +648,25 @@ class Collector:
                     mhz = float((match or {}).get("cpu MHz") or 0) or None
                 except ValueError:
                     mhz = None
+            package_id, core_id = self._cpu_core_id(name, processors)
+            core_temp = temps["cores"].get((package_id, core_id))
+            if core_temp is None:
+                core_temp = temps["packages"].get(package_id)
             cores.append(
                 {
                     "id": name,
+                    "package_id": package_id,
+                    "core_id": core_id,
                     "usage_pct": usage.get(name, 0.0),
                     "freq_mhz": mhz,
                     "min_mhz": freq["min_mhz"],
                     "max_mhz": freq["max_mhz"],
                     "governor": freq["governor"],
+                    "temp_c": core_temp,
                 }
             )
         freqs = [core["freq_mhz"] for core in cores if core["freq_mhz"]]
+        core_temps = [core["temp_c"] for core in cores if core["temp_c"] is not None]
         governors = sorted({core["governor"] for core in cores if core["governor"]})
         return {
             **static,
@@ -586,6 +678,8 @@ class Collector:
             "min_mhz": next((core["min_mhz"] for core in cores if core["min_mhz"] is not None), None),
             "max_mhz": next((core["max_mhz"] for core in cores if core["max_mhz"] is not None), None),
             "governor": ", ".join(governors),
+            "package_temp": temps["package"],
+            "max_temp": max(core_temps) if core_temps else temps["package"],
             "cores": cores,
         }
 

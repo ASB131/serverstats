@@ -260,76 +260,49 @@
       </div>
 
       <div id="page-cpu" hidden>
-        <section class="cards" id="cpu-overview">
-          <article class="kpi">
-            <div class="kpi-top"><span>Usage</span><i class="dot cpu"></i></div>
-            <div class="metric" id="cpu-page-usage">—</div>
-            <div class="sub" id="cpu-page-load">load —</div>
-          </article>
-          <article class="kpi">
-            <div class="kpi-top"><span>Frequency</span></div>
-            <div class="metric" id="cpu-page-freq">—</div>
-            <div class="sub" id="cpu-page-freq-sub">min — · max —</div>
-          </article>
-          <article class="kpi">
-            <div class="kpi-top"><span>Cores</span></div>
-            <div class="metric" id="cpu-page-cores">—</div>
-            <div class="sub" id="cpu-page-cores-sub">threads —</div>
-          </article>
-          <article class="kpi">
-            <div class="kpi-top"><span>Temperature</span></div>
-            <div class="metric" id="cpu-page-temp">—</div>
-            <div class="sub" id="cpu-page-temp-sub">package —</div>
-          </article>
+        <section class="cpu-overall" id="cpu-overview">
+          <div>
+            <small>Usage</small>
+            <strong id="cpu-page-usage">—</strong>
+            <span class="sub" id="cpu-page-load">load —</span>
+          </div>
+          <div>
+            <small>Temperature</small>
+            <strong id="cpu-page-temp">—</strong>
+            <span class="sub" id="cpu-page-temp-sub">package —</span>
+          </div>
+          <div>
+            <small>Frequency</small>
+            <strong id="cpu-page-freq">—</strong>
+            <span class="sub" id="cpu-page-freq-sub">min — · max —</span>
+          </div>
+          <div>
+            <small>Cores</small>
+            <strong id="cpu-page-cores">—</strong>
+            <span class="sub" id="cpu-page-cores-sub">threads —</span>
+          </div>
         </section>
+        <p class="cpu-model" id="cpu-page-model">—</p>
 
-        <section class="panel">
+        <section class="panel cpu-cores-panel">
           <div class="panel-head">
             <div>
-              <h2>Processor</h2>
-              <p class="hint">Read-only CPU identity from the host</p>
+              <h2>Cores</h2>
+              <p class="hint">Live usage and temperature for every logical CPU</p>
             </div>
           </div>
-          <div id="cpu-info" class="info-grid"></div>
+          <div id="cpu-cores" class="core-grid"></div>
         </section>
 
-        <section class="panel">
-          <div class="panel-head">
-            <div>
-              <h2>Logical CPUs</h2>
-              <p class="hint">Live usage and frequency for each thread</p>
-            </div>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr><th>CPU</th><th>Usage</th><th>Frequency</th><th>Min</th><th>Max</th><th>Governor</th></tr>
-              </thead>
-              <tbody id="cpu-cores"></tbody>
-            </table>
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head">
-            <div>
-              <h2>24 hour CPU history</h2>
-              <p class="hint">Stored in PostgreSQL, last 24 hours</p>
-            </div>
-          </div>
-          <canvas id="cpu-page-hist" height="180"></canvas>
-        </section>
-
-        <section class="split">
+        <section class="split cpu-bottom">
           <div class="panel">
             <div class="panel-head">
               <div>
-                <h2>Caches and flags</h2>
-                <p class="hint">Reported cache sizes and instruction flags</p>
+                <h2>24 hour CPU history</h2>
+                <p class="hint">Stored in PostgreSQL, last 24 hours</p>
               </div>
             </div>
-            <div id="cpu-caches" class="chips"></div>
-            <div id="cpu-flags" class="chips cpu-flags"></div>
+            <canvas id="cpu-page-hist" height="140"></canvas>
           </div>
           <div class="panel">
             <div class="panel-head">
@@ -338,14 +311,12 @@
                 <p class="hint">Highest CPU use right now</p>
               </div>
             </div>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr><th>PID</th><th>Name</th><th>CPU</th><th>RAM</th></tr>
-                </thead>
-                <tbody id="cpu-procs"></tbody>
-              </table>
-            </div>
+            <table class="compact-table">
+              <thead>
+                <tr><th>PID</th><th>Name</th><th>CPU</th><th>RAM</th></tr>
+              </thead>
+              <tbody id="cpu-procs"></tbody>
+            </table>
           </div>
         </section>
       </div>

@@ -601,6 +601,19 @@ function cpuPackageTemp(temps) {
   return cpuTempFromMap(values);
 }
 
+function fmtTemp(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  return `${Number(value).toFixed(1)}°C`;
+}
+
+function tempClass(value) {
+  const temp = Number(value);
+  if (!Number.isFinite(temp)) return "";
+  if (temp >= 85) return "hot";
+  if (temp >= 70) return "warm";
+  return "";
+}
+
 function renderCpuPage(data) {
   const cpu = data.cpu || {};
   const usage = document.getElementById("cpu-page-usage");
@@ -617,44 +630,28 @@ function renderCpuPage(data) {
   freqSub.textContent = `min ${fmtMhz(cpu.min_mhz)} · max ${fmtMhz(cpu.max_mhz)}`;
   cores.textContent = `${cpu.physical_cores || data.cpu_count || "—"} cores`;
   coresSub.textContent = `${cpu.logical_cpus || data.cpu_count || "—"} threads · ${cpu.sockets || 1} socket${(cpu.sockets || 1) === 1 ? "" : "s"}`;
-  const packageTemp = cpuPackageTemp(data.temps);
-  temp.textContent = packageTemp == null ? "—" : `${Number(packageTemp).toFixed(1)}°C`;
-  tempSub.textContent = cpu.governor ? `governor ${cpu.governor}` : "package";
-
-  const info = [
-    ["Model", cpu.model || "—"],
-    ["Vendor", cpu.vendor || "—"],
-    ["Family / model / stepping", [cpu.family, cpu.model_id, cpu.stepping].filter(Boolean).join(" / ") || "—"],
-    ["Microcode", cpu.microcode || "—"],
-    ["Logical CPUs", cpu.logical_cpus || data.cpu_count || "—"],
-    ["Physical cores", cpu.physical_cores || "—"],
-    ["Threads per core", cpu.threads_per_core || "—"],
-    ["Cache", cpu.cache_size || "—"],
-  ];
-  document.getElementById("cpu-info").innerHTML = info.map(([label, value]) => (
-    `<div><small>${label}</small><strong>${value}</strong></div>`
-  )).join("");
+  const packageTemp = cpu.package_temp ?? cpuPackageTemp(data.temps);
+  const hottest = cpu.max_temp ?? packageTemp;
+  temp.textContent = fmtTemp(packageTemp);
+  temp.className = tempClass(packageTemp);
+  tempSub.textContent = hottest == null ? "package" : `hottest ${fmtTemp(hottest)}`;
+  document.getElementById("cpu-page-model").textContent = [
+    cpu.model || "Unknown CPU",
+    cpu.vendor || "",
+    cpu.governor ? `governor ${cpu.governor}` : "",
+  ].filter(Boolean).join(" · ");
 
   document.getElementById("cpu-cores").innerHTML = (cpu.cores || []).map((core) => {
     const pct = Math.max(0, Math.min(100, Number(core.usage_pct) || 0));
-    return `<tr>
-      <td>${core.id}</td>
-      <td>${pct.toFixed(1)}%<div class="usage-bar"><span style="width:${pct}%"></span></div></td>
-      <td>${fmtMhz(core.freq_mhz)}</td>
-      <td>${fmtMhz(core.min_mhz)}</td>
-      <td>${fmtMhz(core.max_mhz)}</td>
-      <td>${core.governor || "—"}</td>
-    </tr>`;
-  }).join("") || `<tr><td colspan="6">No logical CPUs reported</td></tr>`;
+    return `<article class="core-tile">
+      <div class="core-tile-top"><strong>${core.id}</strong><span class="${tempClass(core.temp_c)}">${fmtTemp(core.temp_c)}</span></div>
+      <div class="core-tile-usage">${pct.toFixed(0)}%</div>
+      <div class="usage-bar"><span style="width:${pct}%"></span></div>
+      <small>${fmtMhz(core.freq_mhz)}</small>
+    </article>`;
+  }).join("") || `<p class="hint">No logical CPUs reported</p>`;
 
-  document.getElementById("cpu-caches").innerHTML = (cpu.caches || []).map((cache) => (
-    `<span class="chip">${cache.name}: ${cache.size}</span>`
-  )).join("") || `<span class="chip">No cache details reported</span>`;
-  document.getElementById("cpu-flags").innerHTML = (cpu.flags || []).map((flag) => (
-    `<span class="chip">${flag}</span>`
-  )).join("") || `<span class="chip">No flags reported</span>`;
-
-  const top = [...(data.processes || [])].sort((a, b) => Number(b.cpu_pct || 0) - Number(a.cpu_pct || 0)).slice(0, 15);
+  const top = [...(data.processes || [])].sort((a, b) => Number(b.cpu_pct || 0) - Number(a.cpu_pct || 0)).slice(0, 8);
   document.getElementById("cpu-procs").innerHTML = top.map((row) => (
     `<tr><td>${row.pid}</td><td>${row.name}</td><td>${Number(row.cpu_pct || 0).toFixed(1)}%</td><td>${fmtBytes(row.rss)}</td></tr>`
   )).join("") || `<tr><td colspan="4">No processes</td></tr>`;
