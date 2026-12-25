@@ -294,30 +294,75 @@
           <div id="cpu-cores" class="core-grid"></div>
         </section>
 
-        <section class="split cpu-bottom">
-          <div class="panel">
-            <div class="panel-head">
-              <div>
-                <h2>24 hour CPU history</h2>
-                <p class="hint">Stored in PostgreSQL, last 24 hours</p>
-              </div>
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>CPU usage</h2>
+              <p class="hint">Overall processor use, not individual cores</p>
             </div>
-            <canvas id="cpu-page-hist" height="140"></canvas>
           </div>
-          <div class="panel">
-            <div class="panel-head">
-              <div>
-                <h2>Top processes</h2>
-                <p class="hint">Highest CPU use right now</p>
-              </div>
+          <canvas id="cpu-live-usage" class="cpu-wide-chart" height="160"></canvas>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Frequency</h2>
+              <p class="hint">Overall average frequency across cores</p>
             </div>
-            <table class="compact-table">
-              <thead>
-                <tr><th>PID</th><th>Name</th><th>CPU</th><th>RAM</th></tr>
-              </thead>
-              <tbody id="cpu-procs"></tbody>
-            </table>
           </div>
+          <canvas id="cpu-live-freq" class="cpu-wide-chart" height="160"></canvas>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Temperature</h2>
+              <p class="hint">CPU sensors only. Hover shows every CPU reading.</p>
+            </div>
+          </div>
+          <div id="cpu-temps-empty" class="chips">No CPU sensors reported</div>
+          <div id="cpu-temps-legend" class="legend" hidden></div>
+          <canvas id="cpu-live-temp" class="cpu-wide-chart" height="180" hidden></canvas>
+          <div id="cpu-temps-now" class="chips" hidden></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>24 hour history</h2>
+              <p class="hint">Stored in PostgreSQL, last 24 hours</p>
+            </div>
+          </div>
+          <div class="cpu-history">
+            <div>
+              <h3>CPU %</h3>
+              <canvas id="cpu-page-hist" class="cpu-wide-chart" height="140"></canvas>
+            </div>
+            <div>
+              <h3>Frequency</h3>
+              <canvas id="cpu-page-hist-freq" class="cpu-wide-chart" height="140"></canvas>
+            </div>
+            <div>
+              <h3>Temperature</h3>
+              <canvas id="cpu-page-hist-temp" class="cpu-wide-chart" height="140"></canvas>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Top processes</h2>
+              <p class="hint">Highest CPU use averaged over the last minute</p>
+            </div>
+          </div>
+          <table class="compact-table">
+            <thead>
+              <tr><th>PID</th><th>Name</th><th>CPU 1m</th><th>RAM</th></tr>
+            </thead>
+            <tbody id="cpu-procs"></tbody>
+          </table>
         </section>
       </div>
     </main>

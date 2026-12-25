@@ -88,10 +88,13 @@ async def sampler_loop() -> None:
         }
         latest.clear()
         latest.update(snapshot)
+        cpu = system.get("cpu") or {}
         live_points.append(
             {
                 "ts": system["ts"],
                 "cpu_pct": system["cpu_pct"],
+                "cpu_freq_mhz": cpu.get("freq_mhz"),
+                "cpu_temp": cpu.get("package_temp"),
                 "mem_used": system["mem_used"],
                 "mem_total": system["mem_total"],
                 "net_rx_bps": system["net_rx_bps"],
@@ -116,6 +119,7 @@ async def sampler_loop() -> None:
                     "net_tx_bps": system["net_tx_bps"],
                     "disk_read_bps": system["disk_read_bps"],
                     "disk_write_bps": system["disk_write_bps"],
+                    "cpu_freq_mhz": (system.get("cpu") or {}).get("freq_mhz"),
                     "disks": system["disks"],
                     "temps": system["temps"],
                     "interfaces": [

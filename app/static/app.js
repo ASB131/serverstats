@@ -373,6 +373,7 @@ function drawChart(canvas, config) {
   let max = maxHint;
   series.forEach((item) => {
     (item.values || []).forEach((value) => {
+      if (value == null || !Number.isFinite(Number(value))) return;
       if (value > max) max = value;
     });
   });
@@ -411,18 +412,35 @@ function drawChart(canvas, config) {
     const points = item.values || [];
     if (!points.length) return;
     ctx.beginPath();
+    let drawing = false;
+    let started = false;
+    let firstX = padL;
+    let lastX = padL;
     points.forEach((value, i) => {
+      if (value == null || !Number.isFinite(Number(value))) {
+        drawing = false;
+        return;
+      }
       const x = points.length === 1 ? padL : padL + (i / (points.length - 1)) * plotW;
-      const y = padT + plotH - (value / max) * plotH;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+      const y = padT + plotH - (Number(value) / max) * plotH;
+      if (!drawing) {
+        ctx.moveTo(x, y);
+        drawing = true;
+      } else {
+        ctx.lineTo(x, y);
+      }
+      if (!started) {
+        firstX = x;
+        started = true;
+      }
+      lastX = x;
     });
     ctx.strokeStyle = item.color;
     ctx.lineWidth = 2;
     ctx.stroke();
-    if (config.fill !== false) {
-      ctx.lineTo(padL + plotW, padT + plotH);
-      ctx.lineTo(padL, padT + plotH);
+    if (config.fill !== false && started) {
+      ctx.lineTo(lastX, padT + plotH);
+      ctx.lineTo(firstX, padT + plotH);
       ctx.closePath();
       ctx.fillStyle = `${item.color}22`;
       ctx.fill();
@@ -651,12 +669,108 @@ function renderCpuPage(data) {
     </article>`;
   }).join("") || `<p class="hint">No logical CPUs reported</p>`;
 
-  const top = [...(data.processes || [])].sort((a, b) => Number(b.cpu_pct || 0) - Number(a.cpu_pct || 0)).slice(0, 8);
+  const top = [...(data.processes || [])].sort((a, b) => (
+    Number(b.cpu_pct_1m ?? b.cpu_pct ?? 0) - Number(a.cpu_pct_1m ?? a.cpu_pct ?? 0)
+  )).slice(0, 8);
   document.getElementById("cpu-procs").innerHTML = top.map((row) => (
-    `<tr><td>${row.pid}</td><td>${row.name}</td><td>${Number(row.cpu_pct || 0).toFixed(1)}%</td><td>${fmtBytes(row.rss)}</td></tr>`
+    `<tr><td>${row.pid}</td><td>${row.name}</td><td>${Number(row.cpu_pct_1m ?? row.cpu_pct ?? 0).toFixed(1)}%</td><td>${fmtBytes(row.rss)}</td></tr>`
   )).join("") || `<tr><td colspan="4">No processes</td></tr>`;
 
+  renderCpuLiveCharts(data);
+  renderCpuTempChart(data);
   if (state.lastHistory) renderCpuHistory(state.lastHistory);
+}
+
+function cpuSensors(temps) {
+  return (temps || []).filter((temp) => usableTemp(temp.label, temp.celsius) && tempKind(temp.label) === "cpu");
+}
+
+function cpuSensorsAtTime(ts) {
+  return tempsAtTime(ts).filter((temp) => tempKind(temp.label) === "cpu");
+}
+
+function renderCpuLiveCharts(data) {
+  const sparks = (state.lastLive && state.lastLive.sparklines) || [];
+  const timestamps = sparks.map((point) => point.ts);
+  drawChart(document.getElementById("cpu-live-usage"), {
+    max: 100,
+    timestamps,
+    yFormat: (value) => `${Math.round(value)}%`,
+    series: [{ label: "CPU", values: sparks.map((point) => point.cpu_pct), color: COLORS.cpu }],
+  });
+  const freqMax = Math.max(
+    Number((data.cpu || {}).max_mhz) || 0,
+    ...sparks.map((point) => Number(point.cpu_freq_mhz) || 0)
+  );
+  drawChart(document.getElementById("cpu-live-freq"), {
+    max: freqMax || undefined,
+    timestamps,
+    fill: false,
+    yFormat: (value) => `${Math.round(value)}`,
+    series: [{ label: "MHz", values: sparks.map((point) => point.cpu_freq_mhz), color: COLORS.read }],
+  });
+}
+
+function renderCpuTempChart(data) {
+  const empty = document.getElementById("cpu-temps-empty");
+  const legend = document.getElementById("cpu-temps-legend");
+  const canvas = document.getElementById("cpu-live-temp");
+  const now = document.getElementById("cpu-temps-now");
+  const live = cpuSensors(data.temps);
+  const cpuLabels = Object.keys(state.tempHistory).filter((label) => tempKind(label) === "cpu" && usableTemp(label, 1));
+  if (!live.length && !cpuLabels.length) {
+    empty.hidden = false;
+    legend.hidden = true;
+    canvas.hidden = true;
+    now.hidden = true;
+    empty.textContent = "No CPU sensors reported";
+    return;
+  }
+  empty.hidden = true;
+  canvas.hidden = false;
+  const timestampSet = new Set();
+  cpuLabels.forEach((label) => {
+    (state.tempHistory[label] || []).forEach((row) => timestampSet.add(row.ts));
+  });
+  const timestamps = [...timestampSet].sort((a, b) => a - b);
+  const values = timestamps.map((ts) => cpuTempFromMap(historyValueMap(ts)));
+  legend.hidden = false;
+  legend.innerHTML = `<span><i class="swatch" style="background:${tempColor(0)}"></i>CPU</span>`;
+  drawChart(canvas, {
+    timestamps,
+    fill: false,
+    yFormat: (value) => `${Number(value).toFixed(1)}°C`,
+    series: [{ label: "CPU", values: values.map((value) => value), color: tempColor(0) }],
+    hoverSeries: false,
+    hoverDetails: (index) => cpuSensorsAtTime(timestamps[index]).map((temp) => (
+      `<span>${temp.label}: ${Number(temp.celsius).toFixed(1)}°C</span>`
+    )),
+  });
+  const current = live.length ? live : cpuSensorsAtTime(timestamps[timestamps.length - 1] || 0);
+  now.hidden = !current.length;
+  now.innerHTML = current
+    .sort((a, b) => a.label.localeCompare(b.label))
+    .map((temp) => `<span class="chip">${temp.label}: ${Number(temp.celsius).toFixed(1)}°C</span>`)
+    .join("");
+}
+
+function cpuHistoryTemps(history) {
+  const temps = history.temps || {};
+  const labels = Object.keys(temps).filter((label) => tempKind(label) === "cpu");
+  const timestampSet = new Set();
+  labels.forEach((label) => {
+    (temps[label] || []).forEach((row) => timestampSet.add(row.ts));
+  });
+  const timestamps = [...timestampSet].sort((a, b) => a - b);
+  const values = timestamps.map((ts) => {
+    const map = {};
+    labels.forEach((label) => {
+      const row = nearestTemp(temps[label], ts);
+      if (row) map[label] = row.celsius;
+    });
+    return cpuTempFromMap(map);
+  });
+  return { timestamps, values, labels, temps };
 }
 
 function renderCpuHistory(history) {
@@ -666,6 +780,33 @@ function renderCpuHistory(history) {
     timestamps: system.map((p) => p.ts),
     yFormat: (value) => `${Math.round(value)}%`,
     series: [{ label: "CPU", values: system.map((p) => p.cpu_pct), color: COLORS.cpu }],
+  });
+  const freqMax = Math.max(
+    0,
+    ...system.map((p) => Number(p.cpu_freq_mhz) || 0),
+    Number((state.lastLive && state.lastLive.data && state.lastLive.data.cpu && state.lastLive.data.cpu.max_mhz) || 0)
+  );
+  drawChart(document.getElementById("cpu-page-hist-freq"), {
+    max: freqMax || undefined,
+    timestamps: system.map((p) => p.ts),
+    fill: false,
+    yFormat: (value) => `${Math.round(value)}`,
+    series: [{ label: "MHz", values: system.map((p) => p.cpu_freq_mhz), color: COLORS.read }],
+  });
+  const tempHist = cpuHistoryTemps(history);
+  drawChart(document.getElementById("cpu-page-hist-temp"), {
+    timestamps: tempHist.timestamps,
+    fill: false,
+    yFormat: (value) => `${Number(value).toFixed(1)}°C`,
+    series: [{ label: "CPU", values: tempHist.values, color: tempColor(0) }],
+    hoverSeries: false,
+    hoverDetails: (index) => {
+      const ts = tempHist.timestamps[index];
+      return tempHist.labels.map((label) => {
+        const row = nearestTemp(tempHist.temps[label], ts);
+        return row ? `<span>${label}: ${Number(row.celsius).toFixed(1)}°C</span>` : "";
+      }).filter(Boolean);
+    },
   });
 }
 
@@ -690,6 +831,7 @@ function pageFromHash() {
 function renderLive(payload) {
   state.lastLive = payload;
   const data = payload.data || {};
+  appendLiveTemps(data);
   if (state.page === "cpu") {
     renderCpuPage(data);
     return;

@@ -4,6 +4,7 @@ import os
 import re
 import socket
 import time
+from collections import deque
 from typing import Any
 
 import httpx
@@ -84,6 +85,7 @@ class Collector:
         self.prev_disk: dict[str, tuple[int, int, float]] = {}
         self.prev_net: dict[str, tuple[int, int, float]] = {}
         self.prev_proc: dict[int, tuple[int, float]] = {}
+        self.proc_cpu_hist: dict[tuple[int, str], deque[tuple[float, float]]] = {}
         self.prev_container: dict[str, dict[str, float]] = {}
         self.disk_usage: list[dict[str, Any]] = []
         self.page_size = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
@@ -220,16 +222,29 @@ class Collector:
                 if dt > 0:
                     cpu_pct = ((ticks - prev[0]) / self.clk_tck) / dt * 100.0
             rss = parsed["rss"] * self.page_size
+            cpu_pct = max(cpu_pct, 0.0)
+            key = (pid, parsed["name"])
+            hist = self.proc_cpu_hist.setdefault(key, deque())
+            hist.append((now, cpu_pct))
+            cutoff = now - 60.0
+            while hist and hist[0][0] < cutoff:
+                hist.popleft()
+            avg = sum(value for _ts, value in hist) / len(hist)
             rows.append(
                 {
                     "pid": pid,
                     "name": parsed["name"],
-                    "cpu_pct": max(cpu_pct, 0.0),
+                    "cpu_pct": cpu_pct,
+                    "cpu_pct_1m": avg,
                     "rss": rss,
                     "state": parsed["state"],
                 }
             )
         self.prev_proc = current
+        live_keys = {(row["pid"], row["name"]) for row in rows}
+        for key in list(self.proc_cpu_hist):
+            if key not in live_keys:
+                del self.proc_cpu_hist[key]
         rows.sort(key=lambda item: (item["cpu_pct"], item["rss"]), reverse=True)
         return rows
 

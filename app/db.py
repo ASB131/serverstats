@@ -59,6 +59,7 @@ ALTER TABLE disk_metrics ADD COLUMN IF NOT EXISTS read_bytes BIGINT NOT NULL DEF
 ALTER TABLE disk_metrics ADD COLUMN IF NOT EXISTS write_bytes BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE net_metrics ADD COLUMN IF NOT EXISTS rx_bytes BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE net_metrics ADD COLUMN IF NOT EXISTS tx_bytes BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE system_metrics ADD COLUMN IF NOT EXISTS cpu_freq_mhz REAL;
 """
 
 
@@ -96,11 +97,11 @@ def insert_samples(samples: list[dict[str, Any]]) -> None:
                 """
                 INSERT INTO system_metrics (
                     ts, cpu_pct, mem_used, mem_total, swap_used, swap_total, load1,
-                    net_rx_bps, net_tx_bps, disk_read_bps, disk_write_bps
+                    net_rx_bps, net_tx_bps, disk_read_bps, disk_write_bps, cpu_freq_mhz
                 ) VALUES (
                     to_timestamp(%(ts)s), %(cpu_pct)s, %(mem_used)s, %(mem_total)s,
                     %(swap_used)s, %(swap_total)s, %(load1)s, %(net_rx_bps)s,
-                    %(net_tx_bps)s, %(disk_read_bps)s, %(disk_write_bps)s
+                    %(net_tx_bps)s, %(disk_read_bps)s, %(disk_write_bps)s, %(cpu_freq_mhz)s
                 )
                 ON CONFLICT (ts) DO NOTHING
                 """,
@@ -202,7 +203,8 @@ def fetch_history(max_points: int = 720) -> dict[str, Any]:
         system_rows = conn.execute(
             """
             SELECT EXTRACT(EPOCH FROM ts) AS ts, cpu_pct, mem_used, mem_total,
-                   net_rx_bps, net_tx_bps, disk_read_bps, disk_write_bps, load1
+                   net_rx_bps, net_tx_bps, disk_read_bps, disk_write_bps, load1,
+                   cpu_freq_mhz
             FROM system_metrics
             WHERE ts >= NOW() - (%s * INTERVAL '1 hour')
             ORDER BY ts
@@ -348,7 +350,10 @@ def _group_downsample(
 
 def _average_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
     keys = [k for k in rows[0].keys() if k != "ts" and not isinstance(rows[0][k], str)]
-    avg = {k: sum(float(r[k]) for r in rows) / len(rows) for k in keys}
+    avg = {}
+    for key in keys:
+        values = [float(row[key]) for row in rows if row[key] is not None]
+        avg[key] = (sum(values) / len(values)) if values else None
     avg["ts"] = float(rows[len(rows) // 2]["ts"])
     for k, v in rows[0].items():
         if isinstance(v, str):
