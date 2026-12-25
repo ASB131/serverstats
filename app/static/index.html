@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Server Dashboard</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="shell">
+    <main>
+      <section class="cards" id="overview">
+        <article class="kpi">
+          <div class="kpi-top">
+            <span>CPU</span>
+            <i class="dot cpu"></i>
+          </div>
+          <div class="metric" id="cpu">—</div>
+          <div class="sub" id="cpu-sub">load —</div>
+          <canvas id="spark-cpu" height="56"></canvas>
+        </article>
+        <article class="kpi">
+          <div class="kpi-top">
+            <span>Memory</span>
+            <i class="dot mem"></i>
+          </div>
+          <div class="metric" id="mem">—</div>
+          <div class="sub" id="mem-sub">swap —</div>
+          <canvas id="spark-mem" height="56"></canvas>
+        </article>
+        <article class="kpi">
+          <div class="kpi-top">
+            <span>Network</span>
+            <i class="dot net"></i>
+          </div>
+          <div class="split-metrics">
+            <div>
+              <small>Download</small>
+              <strong id="net-down">—</strong>
+            </div>
+            <div>
+              <small>Upload</small>
+              <strong id="net-up">—</strong>
+            </div>
+          </div>
+          <div class="legend">
+            <span><i class="swatch down"></i>Download</span>
+            <span><i class="swatch up"></i>Upload</span>
+          </div>
+          <canvas id="spark-net" height="56"></canvas>
+        </article>
+        <article class="kpi">
+          <div class="kpi-top">
+            <span>Disk I/O</span>
+            <i class="dot disk"></i>
+          </div>
+          <div class="split-metrics">
+            <div>
+              <small>Read</small>
+              <strong id="disk-read">—</strong>
+            </div>
+            <div>
+              <small>Write</small>
+              <strong id="disk-write">—</strong>
+            </div>
+          </div>
+          <div class="legend">
+            <span><i class="swatch read"></i>Read</span>
+            <span><i class="swatch write"></i>Write</span>
+          </div>
+          <canvas id="spark-disk" height="56"></canvas>
+        </article>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Temperatures</h2>
+            <p class="hint">Hardware sensors reported by the host</p>
+          </div>
+        </div>
+        <div id="temps" class="chips">No sensors reported</div>
+      </section>
+
+      <section class="panel" id="history">
+        <div class="panel-head">
+          <div>
+            <h2>24 hour history</h2>
+            <p class="hint">Stored in PostgreSQL, last 24 hours</p>
+          </div>
+        </div>
+        <div class="history-grid">
+          <div class="chart-card">
+            <div class="chart-head">
+              <h3>CPU %</h3>
+            </div>
+            <canvas id="hist-cpu" height="180"></canvas>
+          </div>
+          <div class="chart-card">
+            <div class="chart-head">
+              <h3>Memory used</h3>
+            </div>
+            <canvas id="hist-mem" height="180"></canvas>
+          </div>
+          <div class="chart-card">
+            <div class="chart-head">
+              <h3>Network</h3>
+              <div class="legend">
+                <span><i class="swatch down"></i>Download</span>
+                <span><i class="swatch up"></i>Upload</span>
+              </div>
+            </div>
+            <canvas id="hist-net" height="180"></canvas>
+          </div>
+          <div class="chart-card">
+            <div class="chart-head">
+              <h3>Disk I/O</h3>
+              <div class="legend">
+                <span><i class="swatch read"></i>Read</span>
+                <span><i class="swatch write"></i>Write</span>
+              </div>
+            </div>
+            <canvas id="hist-disk" height="180"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <section class="split" id="storage">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Drives</h2>
+              <p class="hint">Live rates plus read/write totals for the last 24 hours</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Device</th><th>Live read</th><th>Live write</th>
+                  <th>24h read</th><th>24h write</th>
+                </tr>
+              </thead>
+              <tbody id="drives"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Filesystems</h2>
+              <p class="hint">Used / free space refreshes every 60 seconds while this page is open.</p>
+            </div>
+          </div>
+          <div id="filesystems" class="fs-list">Waiting for first capacity refresh</div>
+        </div>
+      </section>
+
+      <section class="panel" id="network">
+        <div class="panel-head">
+          <div>
+            <h2>Network interfaces</h2>
+            <p class="hint">Live rates plus download/upload totals for the last 24 hours</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Interface</th><th>Download</th><th>Upload</th><th>24h download</th><th>24h upload</th></tr>
+            </thead>
+            <tbody id="ifaces"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Live connections</h2>
+            <p class="hint">Direction, local IP, remote peer, and in/out traffic</p>
+          </div>
+          <input id="conn-filter" type="search" placeholder="Filter connections" />
+        </div>
+        <div id="conn-summary" class="chips"></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Direction</th><th>Proto</th><th>Local IP</th><th>Port</th>
+                <th>Remote IP</th><th>Remote port</th><th>State</th>
+                <th>In</th><th>Out</th><th>Process</th><th>User</th>
+              </tr>
+            </thead>
+            <tbody id="conns"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel" id="processes">
+        <div class="panel-head">
+          <div>
+            <h2>Processes</h2>
+            <p class="hint">Name, CPU, and memory use</p>
+          </div>
+          <input id="proc-filter" type="search" placeholder="Filter processes" />
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th class="sortable" data-sort="pid">PID</th>
+                <th class="sortable" data-sort="name">Name</th>
+                <th class="sortable sorted desc" data-sort="cpu_pct">CPU</th>
+                <th class="sortable" data-sort="rss">RAM</th>
+                <th class="sortable" data-sort="state">State</th>
+              </tr>
+            </thead>
+            <tbody id="procs"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel" id="containers">
+        <div class="panel-head">
+          <div>
+            <h2>Docker containers</h2>
+            <p class="hint">Compose stacks are grouped. Expand a group to see each container’s CPU, RAM, and network in/out</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th><th>State</th><th>CPU</th><th>RAM</th>
+                <th>In</th><th>Out</th><th>Image</th><th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="container-rows"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="chart-tooltip" class="chart-tooltip" hidden></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

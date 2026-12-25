@@ -1,0 +1,199 @@
+from __future__ import annotations
+
+import asyncio
+import time
+from collections import deque
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.collector import Collector
+from app.config import DISK_USAGE_INTERVAL, HISTORY_FLUSH_SECONDS, SAMPLE_INTERVAL
+from app import db
+
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+LIVE_HISTORY = 120
+
+
+class Hub:
+    def __init__(self) -> None:
+        self.clients: set[WebSocket] = set()
+        self.lock = asyncio.Lock()
+
+    async def add(self, websocket: WebSocket) -> None:
+        async with self.lock:
+            self.clients.add(websocket)
+
+    async def remove(self, websocket: WebSocket) -> None:
+        async with self.lock:
+            self.clients.discard(websocket)
+
+    def watching(self) -> bool:
+        return bool(self.clients)
+
+    async def broadcast(self, payload: dict[str, Any]) -> None:
+        stale: list[WebSocket] = []
+        async with self.lock:
+            clients = list(self.clients)
+        for client in clients:
+            try:
+                await client.send_json(payload)
+            except Exception:
+                stale.append(client)
+        for client in stale:
+            await self.remove(client)
+
+
+collector = Collector()
+hub = Hub()
+latest: dict[str, Any] = {}
+live_points: deque[dict[str, Any]] = deque(maxlen=LIVE_HISTORY)
+pending_samples: list[dict[str, Any]] = []
+pending_lock = asyncio.Lock()
+
+
+async def sampler_loop() -> None:
+    last_usage = 0.0
+    last_flush = time.time()
+    last_prune = 0.0
+    # Prime CPU/disk/net deltas so the first live sample is meaningful.
+    collector.sample_system()
+    collector.processes()
+    await asyncio.sleep(SAMPLE_INTERVAL)
+
+    while True:
+        started = time.time()
+        watching = hub.watching()
+        system = await asyncio.to_thread(collector.sample_system)
+        processes = await asyncio.to_thread(collector.processes) if watching else []
+        connections = await asyncio.to_thread(collector.connections) if watching else []
+        containers = await asyncio.to_thread(collector.containers) if watching else latest.get("containers", [])
+
+        if watching and (started - last_usage >= DISK_USAGE_INTERVAL or not collector.disk_usage):
+            await asyncio.to_thread(collector.refresh_disk_usage)
+            last_usage = started
+
+        snapshot = {
+            **system,
+            "disk_usage": collector.disk_usage,
+            "processes": processes,
+            "connections": connections,
+            "containers": containers,
+            "watching": watching,
+        }
+        latest.clear()
+        latest.update(snapshot)
+        live_points.append(
+            {
+                "ts": system["ts"],
+                "cpu_pct": system["cpu_pct"],
+                "mem_used": system["mem_used"],
+                "mem_total": system["mem_total"],
+                "net_rx_bps": system["net_rx_bps"],
+                "net_tx_bps": system["net_tx_bps"],
+                "disk_read_bps": system["disk_read_bps"],
+                "disk_write_bps": system["disk_write_bps"],
+                "disks": system["disks"],
+            }
+        )
+
+        async with pending_lock:
+            pending_samples.append(
+                {
+                    "ts": system["ts"],
+                    "cpu_pct": system["cpu_pct"],
+                    "mem_used": system["mem_used"],
+                    "mem_total": system["mem_total"],
+                    "swap_used": system["swap_used"],
+                    "swap_total": system["swap_total"],
+                    "load1": system["load1"],
+                    "net_rx_bps": system["net_rx_bps"],
+                    "net_tx_bps": system["net_tx_bps"],
+                    "disk_read_bps": system["disk_read_bps"],
+                    "disk_write_bps": system["disk_write_bps"],
+                    "disks": system["disks"],
+                    "interfaces": [
+                        iface
+                        for iface in system["interfaces"]
+                        if iface["name"] != "lo" and not iface["name"].startswith("veth")
+                    ],
+                }
+            )
+
+        if watching:
+            await hub.broadcast({"type": "live", "data": snapshot, "sparklines": list(live_points)})
+
+        if time.time() - last_flush >= HISTORY_FLUSH_SECONDS:
+            await flush_history()
+            last_flush = time.time()
+        if time.time() - last_prune >= 300:
+            await asyncio.to_thread(db.prune_history)
+            last_prune = time.time()
+
+        elapsed = time.time() - started
+        await asyncio.sleep(max(0.05, SAMPLE_INTERVAL - elapsed))
+
+
+async def flush_history() -> None:
+    async with pending_lock:
+        batch = list(pending_samples)
+        pending_samples.clear()
+    if batch:
+        await asyncio.to_thread(db.insert_samples, batch)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await asyncio.to_thread(db.wait_for_db)
+    await asyncio.to_thread(db.init_db)
+    task = asyncio.create_task(sampler_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        await flush_history()
+
+
+app = FastAPI(title="Server Dashboard", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.get("/")
+async def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/api/snapshot")
+async def snapshot() -> dict[str, Any]:
+    return latest
+
+
+@app.get("/api/history")
+async def history() -> dict[str, Any]:
+    return await asyncio.to_thread(db.fetch_history)
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket) -> None:
+    await websocket.accept()
+    await hub.add(websocket)
+    try:
+        if latest:
+            await websocket.send_json(
+                {"type": "live", "data": latest, "sparklines": list(live_points)}
+            )
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await hub.remove(websocket)

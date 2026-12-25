@@ -1,0 +1,15 @@
+import os
+
+
+HOST_PROC = os.environ.get("HOST_PROC", "/host/proc")
+HOST_SYS = os.environ.get("HOST_SYS", "/host/sys")
+HOST_ROOT = os.environ.get("HOST_ROOT", "/rootfs")
+DOCKER_SOCK = os.environ.get("DOCKER_SOCK", "/var/run/docker.sock")
+DATABASE_URL = os.environ.get(
+    "DATABASE_URL",
+    "postgresql://dashboard:dashboard@postgres:5432/dashboard",
+)
+HISTORY_HOURS = int(os.environ.get("HISTORY_HOURS", "24"))
+SAMPLE_INTERVAL = float(os.environ.get("SAMPLE_INTERVAL", "1"))
+DISK_USAGE_INTERVAL = float(os.environ.get("DISK_USAGE_INTERVAL", "60"))
+HISTORY_FLUSH_SECONDS = 5
