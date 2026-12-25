@@ -79,7 +79,8 @@
             <p class="hint">Hardware sensors reported by the host</p>
           </div>
         </div>
-        <div id="temps" class="chips">No sensors reported</div>
+        <div id="temps-empty" class="chips">No sensors reported</div>
+        <canvas id="temps-chart" height="220" hidden></canvas>
       </section>
 
       <section class="panel" id="history">
@@ -166,7 +167,13 @@
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>Interface</th><th>Download</th><th>Upload</th><th>24h download</th><th>24h upload</th></tr>
+              <tr>
+                <th class="sortable iface-sort" data-sort="name">Interface</th>
+                <th class="sortable iface-sort sorted desc" data-sort="rx_bps">Download</th>
+                <th class="sortable iface-sort" data-sort="tx_bps">Upload</th>
+                <th class="sortable iface-sort" data-sort="rx_bytes">24h download</th>
+                <th class="sortable iface-sort" data-sort="tx_bytes">24h upload</th>
+              </tr>
             </thead>
             <tbody id="ifaces"></tbody>
           </table>
@@ -204,6 +211,7 @@
           </div>
           <input id="proc-filter" type="search" placeholder="Filter processes" />
         </div>
+        <div id="proc-summary" class="chips"></div>
         <div class="table-wrap">
           <table>
             <thead>

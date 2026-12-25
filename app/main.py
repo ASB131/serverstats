@@ -117,6 +117,7 @@ async def sampler_loop() -> None:
                     "disk_read_bps": system["disk_read_bps"],
                     "disk_write_bps": system["disk_write_bps"],
                     "disks": system["disks"],
+                    "temps": system["temps"],
                     "interfaces": [
                         iface
                         for iface in system["interfaces"]

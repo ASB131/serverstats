@@ -42,8 +42,16 @@ CREATE TABLE IF NOT EXISTS net_metrics (
     PRIMARY KEY (ts, iface)
 );
 
+CREATE TABLE IF NOT EXISTS temp_metrics (
+    ts TIMESTAMPTZ NOT NULL,
+    sensor TEXT NOT NULL,
+    celsius REAL NOT NULL,
+    PRIMARY KEY (ts, sensor)
+);
+
 CREATE INDEX IF NOT EXISTS idx_disk_metrics_ts ON disk_metrics (ts);
 CREATE INDEX IF NOT EXISTS idx_net_metrics_ts ON net_metrics (ts);
+CREATE INDEX IF NOT EXISTS idx_temp_metrics_ts ON temp_metrics (ts);
 """
 
 MIGRATIONS = """
@@ -100,7 +108,16 @@ def insert_samples(samples: list[dict[str, Any]]) -> None:
             )
             disk_rows = []
             net_rows = []
+            temp_rows = []
             for sample in samples:
+                for temp in sample.get("temps", []):
+                    temp_rows.append(
+                        {
+                            "ts": sample["ts"],
+                            "sensor": temp["label"],
+                            "celsius": temp["celsius"],
+                        }
+                    )
                 for disk in sample.get("disks", []):
                     disk_rows.append(
                         {
@@ -147,6 +164,15 @@ def insert_samples(samples: list[dict[str, Any]]) -> None:
                     """,
                     net_rows,
                 )
+            if temp_rows:
+                cur.executemany(
+                    """
+                    INSERT INTO temp_metrics (ts, sensor, celsius)
+                    VALUES (to_timestamp(%(ts)s), %(sensor)s, %(celsius)s)
+                    ON CONFLICT (ts, sensor) DO NOTHING
+                    """,
+                    temp_rows,
+                )
         conn.commit()
 
 
@@ -162,6 +188,10 @@ def prune_history() -> None:
         )
         conn.execute(
             "DELETE FROM net_metrics WHERE ts < NOW() - (%s * INTERVAL '1 hour')",
+            (HISTORY_HOURS,),
+        )
+        conn.execute(
+            "DELETE FROM temp_metrics WHERE ts < NOW() - (%s * INTERVAL '1 hour')",
             (HISTORY_HOURS,),
         )
         conn.commit()
@@ -220,6 +250,15 @@ def fetch_history(max_points: int = 720) -> dict[str, Any]:
             """,
             (HISTORY_HOURS,),
         ).fetchall()
+        temp_rows = conn.execute(
+            """
+            SELECT EXTRACT(EPOCH FROM ts) AS ts, sensor, celsius
+            FROM temp_metrics
+            WHERE ts >= NOW() - (%s * INTERVAL '1 hour')
+            ORDER BY ts
+            """,
+            (HISTORY_HOURS,),
+        ).fetchall()
         iface_totals = conn.execute(
             """
             SELECT iface,
@@ -243,6 +282,7 @@ def fetch_history(max_points: int = 720) -> dict[str, Any]:
         "system": system,
         "disks": _group_downsample(disk_rows, "device", max_points),
         "interfaces": _group_downsample(net_rows, "iface", max_points),
+        "temps": _group_downsample(temp_rows, "sensor", max_points),
         "drive_totals": [_drive_total(row) for row in drive_totals],
         "iface_totals": [_iface_total(row) for row in iface_totals],
     }

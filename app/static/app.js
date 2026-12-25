@@ -2,9 +2,12 @@ const state = {
   procFilter: "",
   connFilter: "",
   procSort: { key: "cpu_pct", dir: "desc" },
+  ifaceSort: { key: "rx_bps", dir: "desc" },
   driveTotals: {},
   ifaceTotals: {},
   historyDisks: {},
+  diskLabels: {},
+  tempHistory: {},
   lastLive: null,
   expandedGroups: new Set(),
 };
@@ -30,12 +33,14 @@ const els = {
   netUp: document.getElementById("net-up"),
   diskRead: document.getElementById("disk-read"),
   diskWrite: document.getElementById("disk-write"),
-  temps: document.getElementById("temps"),
+  tempsEmpty: document.getElementById("temps-empty"),
+  tempsChart: document.getElementById("temps-chart"),
   drives: document.getElementById("drives"),
   filesystems: document.getElementById("filesystems"),
   ifaces: document.getElementById("ifaces"),
   conns: document.getElementById("conns"),
   connSummary: document.getElementById("conn-summary"),
+  procSummary: document.getElementById("proc-summary"),
   procs: document.getElementById("procs"),
   containers: document.getElementById("container-rows"),
   tooltip: document.getElementById("chart-tooltip"),
@@ -57,7 +62,7 @@ els.containers.addEventListener("click", (event) => {
   else state.expandedGroups.add(key);
   if (state.lastLive) renderLive(state.lastLive);
 });
-document.querySelectorAll("th.sortable").forEach((header) => {
+document.querySelectorAll("#processes th.sortable").forEach((header) => {
   header.addEventListener("click", () => {
     const key = header.dataset.sort;
     if (state.procSort.key === key) {
@@ -65,10 +70,25 @@ document.querySelectorAll("th.sortable").forEach((header) => {
     } else {
       state.procSort = { key, dir: key === "name" || key === "state" ? "asc" : "desc" };
     }
-    document.querySelectorAll("th.sortable").forEach((item) => {
+    document.querySelectorAll("#processes th.sortable").forEach((item) => {
       item.classList.remove("sorted", "asc", "desc");
     });
     header.classList.add("sorted", state.procSort.dir);
+    if (state.lastLive) renderLive(state.lastLive);
+  });
+});
+document.querySelectorAll("#network th.sortable").forEach((header) => {
+  header.addEventListener("click", () => {
+    const key = header.dataset.sort;
+    if (state.ifaceSort.key === key) {
+      state.ifaceSort.dir = state.ifaceSort.dir === "desc" ? "asc" : "desc";
+    } else {
+      state.ifaceSort = { key, dir: key === "name" ? "asc" : "desc" };
+    }
+    document.querySelectorAll("#network th.sortable").forEach((item) => {
+      item.classList.remove("sorted", "asc", "desc");
+    });
+    header.classList.add("sorted", state.ifaceSort.dir);
     if (state.lastLive) renderLive(state.lastLive);
   });
 });
@@ -106,10 +126,82 @@ function fmtTraffic(value) {
   return fmtBytes(value);
 }
 
+function diskTitle(disk) {
+  const name = (disk && (disk.name || disk.device)) || "drive";
+  const label = (disk && disk.label) || state.diskLabels[name] || "";
+  return label ? `${label} (${name})` : name;
+}
+
 function diskLines(disks) {
   return (disks || []).map((disk) => {
-    const name = disk.name || disk.device || "drive";
-    return `<span>${name}: R ${fmtRate(disk.read_bps || 0)} · W ${fmtRate(disk.write_bps || 0)}</span>`;
+    return `<span>${diskTitle(disk)}: R ${fmtRate(disk.read_bps || 0)} · W ${fmtRate(disk.write_bps || 0)}</span>`;
+  });
+}
+
+function tempColor(index) {
+  const palette = ["#e6533c", "#f5b849", "#26bf94", "#23b7e5", "#845adf", "#fd7e14", "#20c997", "#6f42c1", "#d63384", "#0dcaf0"];
+  return palette[index % palette.length];
+}
+
+function rememberDiskLabels(disks) {
+  (disks || []).forEach((disk) => {
+    if (disk && disk.name && disk.label) state.diskLabels[disk.name] = disk.label;
+  });
+}
+
+function appendLiveTemps(data) {
+  const temps = data.temps || [];
+  const ts = data.ts;
+  if (!temps.length || !ts) return;
+  temps.forEach((temp) => {
+    const rows = state.tempHistory[temp.label] || [];
+    if (rows.length && Math.abs((rows[rows.length - 1].ts || 0) - ts) < 0.2) {
+      rows[rows.length - 1] = { ts, celsius: temp.celsius };
+    } else {
+      rows.push({ ts, celsius: temp.celsius });
+    }
+    const cutoff = ts - 24 * 3600;
+    state.tempHistory[temp.label] = rows.filter((row) => row.ts >= cutoff).slice(-720);
+  });
+}
+
+function renderTemps(data) {
+  const temps = (data && data.temps) || [];
+  if (!temps.length && !Object.keys(state.tempHistory).length) {
+    els.tempsEmpty.hidden = false;
+    els.tempsChart.hidden = true;
+    els.tempsEmpty.textContent = "No sensors reported";
+    return;
+  }
+  els.tempsEmpty.hidden = true;
+  els.tempsChart.hidden = false;
+  const labels = Object.keys(state.tempHistory).sort();
+  const timestampSet = new Set();
+  labels.forEach((label) => {
+    (state.tempHistory[label] || []).forEach((row) => timestampSet.add(row.ts));
+  });
+  const timestamps = [...timestampSet].sort((a, b) => a - b);
+  const series = labels.map((label, index) => {
+    const rows = state.tempHistory[label] || [];
+    const values = timestamps.map((ts) => {
+      let best = rows[0];
+      let bestDiff = Infinity;
+      rows.forEach((row) => {
+        const diff = Math.abs((row.ts || 0) - ts);
+        if (diff < bestDiff) {
+          best = row;
+          bestDiff = diff;
+        }
+      });
+      return best ? Number(best.celsius) || 0 : 0;
+    });
+    return { label, values, color: tempColor(index) };
+  });
+  drawChart(els.tempsChart, {
+    timestamps,
+    fill: false,
+    yFormat: (value) => `${Number(value).toFixed(1)}°C`,
+    series,
   });
 }
 
@@ -126,7 +218,12 @@ function disksAtTime(ts) {
         bestDiff = diff;
       }
     });
-    return { name: device, read_bps: best.read_bps, write_bps: best.write_bps };
+    return {
+      name: device,
+      label: state.diskLabels[device] || "",
+      read_bps: best.read_bps,
+      write_bps: best.write_bps,
+    };
   });
 }
 
@@ -202,11 +299,13 @@ function drawChart(canvas, config) {
     ctx.strokeStyle = item.color;
     ctx.lineWidth = 2;
     ctx.stroke();
-    ctx.lineTo(padL + plotW, padT + plotH);
-    ctx.lineTo(padL, padT + plotH);
-    ctx.closePath();
-    ctx.fillStyle = `${item.color}22`;
-    ctx.fill();
+    if (config.fill !== false) {
+      ctx.lineTo(padL + plotW, padT + plotH);
+      ctx.lineTo(padL, padT + plotH);
+      ctx.closePath();
+      ctx.fillStyle = `${item.color}22`;
+      ctx.fill();
+    }
   });
 
   canvas._chart = {
@@ -287,10 +386,15 @@ function compareValues(a, b, key, dir) {
 }
 
 function renderDrives(disks) {
+  rememberDiskLabels(disks);
   els.drives.innerHTML = (disks || []).map((disk) => {
     const total = state.driveTotals[disk.name] || {};
+    const label = disk.label || state.diskLabels[disk.name] || "";
+    const title = label
+      ? `${label}<div class="sub">${disk.name}</div>`
+      : disk.name;
     return `<tr>
-      <td>${disk.name}</td>
+      <td>${title}</td>
       <td>${fmtRate(disk.read_bps)}</td>
       <td>${fmtRate(disk.write_bps)}</td>
       <td>${fmtBytes(total.read_bytes || 0)}</td>
@@ -340,14 +444,24 @@ function renderIfaces(interfaces) {
       <td>${fmtBytes(all.rx_bytes)}</td>
       <td>${fmtBytes(all.tx_bytes)}</td>
     </tr>`;
-  els.ifaces.innerHTML = allRow + rows.map((iface) => {
+  const sorted = rows.map((iface) => {
     const total = state.ifaceTotals[iface.name] || {};
+    return {
+      name: iface.name,
+      physical: iface.physical,
+      rx_bps: Number(iface.rx_bps || 0),
+      tx_bps: Number(iface.tx_bps || 0),
+      rx_bytes: Number(total.rx_bytes || 0),
+      tx_bytes: Number(total.tx_bytes || 0),
+    };
+  }).sort((a, b) => compareValues(a, b, state.ifaceSort.key, state.ifaceSort.dir));
+  els.ifaces.innerHTML = allRow + sorted.map((iface) => {
     return `<tr>
       <td>${iface.name}${iface.physical ? "" : " <span class='sub'>virtual</span>"}</td>
       <td>${fmtRate(iface.rx_bps)}</td>
       <td>${fmtRate(iface.tx_bps)}</td>
-      <td>${fmtBytes(total.rx_bytes || 0)}</td>
-      <td>${fmtBytes(total.tx_bytes || 0)}</td>
+      <td>${fmtBytes(iface.rx_bytes)}</td>
+      <td>${fmtBytes(iface.tx_bytes)}</td>
     </tr>`;
   }).join("");
 }
@@ -401,11 +515,9 @@ function renderLive(payload) {
     hoverDetails: (index) => diskLines((sparks[index] || {}).disks),
   });
 
-  if (data.temps && data.temps.length) {
-    els.temps.innerHTML = data.temps.map((temp) => `<span class="chip">${temp.label}: ${temp.celsius.toFixed(1)}°C</span>`).join("");
-  } else {
-    els.temps.textContent = "No sensors reported";
-  }
+  rememberDiskLabels(data.disks);
+  appendLiveTemps(data);
+  renderTemps(data);
 
   renderDrives(data.disks);
   renderFilesystems(data.disk_usage);
@@ -443,8 +555,18 @@ function renderLive(payload) {
     </tr>`
   )).join("") || `<tr><td colspan="11">No connections</td></tr>`;
 
+  const allProcesses = data.processes || [];
+  const running = allProcesses.filter((row) => row.state === "R").length;
+  const sleeping = allProcesses.filter((row) => row.state === "S" || row.state === "I").length;
+  els.procSummary.innerHTML = `
+    <span class="chip">Running ${running}</span>
+    <span class="chip">Sleeping ${sleeping}</span>
+    <span class="chip">Other ${Math.max(allProcesses.length - running - sleeping, 0)}</span>
+    <span class="chip">Total ${allProcesses.length}</span>
+  `;
+
   const procFilter = state.procFilter;
-  const processes = (data.processes || []).filter((row) => {
+  const processes = allProcesses.filter((row) => {
     const hay = `${row.pid} ${row.name}`.toLowerCase();
     return !procFilter || hay.includes(procFilter);
   }).sort((a, b) => compareValues(a, b, state.procSort.key, state.procSort.dir)).slice(0, 200);
@@ -529,10 +651,16 @@ async function loadHistory() {
       state.ifaceTotals[row.iface] = row;
     });
     state.historyDisks = history.disks || {};
+    state.tempHistory = history.temps || {};
     if (state.lastLive) {
       const live = state.lastLive.data || {};
+      rememberDiskLabels(live.disks || []);
+      appendLiveTemps(live);
+      renderTemps(live);
       renderDrives(live.disks || []);
       renderIfaces(live.interfaces || []);
+    } else {
+      renderTemps({});
     }
 
     drawChart(document.getElementById("hist-cpu"), {

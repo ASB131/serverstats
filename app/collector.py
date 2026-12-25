@@ -537,6 +537,7 @@ class Collector:
             disks.append(
                 {
                     "name": name,
+                    "label": "",
                     "read_bps": read_bps,
                     "write_bps": write_bps,
                     "read_bytes": sectors_read * 512,
@@ -544,8 +545,72 @@ class Collector:
                 }
             )
         self.prev_disk = current
+        labels = self._disk_labels()
+        for disk in disks:
+            disk["label"] = labels.get(disk["name"], "")
         disks.sort(key=lambda item: item["name"])
         return disks
+
+    def _disk_labels(self) -> dict[str, str]:
+        grouped: dict[str, list[str]] = {}
+        for mount in self._mounts():
+            block = self._resolve_block(mount["device"])
+            if not block:
+                continue
+            for disk in self._block_ancestors(block):
+                names = grouped.setdefault(disk, [])
+                if mount["mount"] not in names:
+                    names.append(mount["mount"])
+        labels: dict[str, str] = {}
+        for disk, mounts in grouped.items():
+            mounts.sort(key=lambda item: (item != "/", item))
+            labels[disk] = ", ".join(mounts)
+        return labels
+
+    def _resolve_block(self, device: str) -> str | None:
+        if not device.startswith("/dev/"):
+            return None
+        rel = device[5:]
+        sys_block = os.path.join(HOST_SYS, "block")
+        sys_class = os.path.join(HOST_SYS, "class", "block")
+        if rel.startswith("mapper/"):
+            want = rel.split("/", 1)[1]
+            try:
+                entries = os.listdir(sys_block)
+            except OSError:
+                return None
+            for entry in entries:
+                try:
+                    dm_name = _read_text(os.path.join(sys_block, entry, "dm", "name")).strip()
+                except OSError:
+                    continue
+                if dm_name == want:
+                    return entry
+            return None
+        if os.path.exists(os.path.join(sys_class, rel)):
+            return rel
+        return None
+
+    def _block_ancestors(self, name: str) -> set[str]:
+        found: set[str] = set()
+        stack = [name]
+        sys_class = os.path.join(HOST_SYS, "class", "block")
+        while stack:
+            current = stack.pop()
+            if not current or current in found:
+                continue
+            found.add(current)
+            base = os.path.join(sys_class, current)
+            if os.path.exists(os.path.join(base, "partition")):
+                parent = os.path.basename(os.path.realpath(os.path.join(base, "..")))
+                if parent and parent not in {"block", "class"}:
+                    stack.append(parent)
+            try:
+                for slave in os.listdir(os.path.join(base, "slaves")):
+                    stack.append(slave)
+            except OSError:
+                pass
+        return found
 
     def _net_io(self, now: float) -> list[dict[str, Any]]:
         interfaces: list[dict[str, Any]] = []
