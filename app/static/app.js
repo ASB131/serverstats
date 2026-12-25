@@ -9,6 +9,8 @@ const state = {
   diskLabels: {},
   tempHistory: {},
   lastLive: null,
+  lastHistory: null,
+  page: "home",
   expandedGroups: new Set(),
 };
 
@@ -35,6 +37,8 @@ const els = {
   diskWrite: document.getElementById("disk-write"),
   tempsEmpty: document.getElementById("temps-empty"),
   tempsChart: document.getElementById("temps-chart"),
+  tempsLegend: document.getElementById("temps-legend"),
+  tempsNow: document.getElementById("temps-now"),
   drives: document.getElementById("drives"),
   filesystems: document.getElementById("filesystems"),
   ifaces: document.getElementById("ifaces"),
@@ -44,6 +48,8 @@ const els = {
   procs: document.getElementById("procs"),
   containers: document.getElementById("container-rows"),
   tooltip: document.getElementById("chart-tooltip"),
+  pageHome: document.getElementById("page-home"),
+  pageCpu: document.getElementById("page-cpu"),
 };
 
 document.getElementById("proc-filter").addEventListener("input", (event) => {
@@ -139,8 +145,82 @@ function diskLines(disks) {
 }
 
 function tempColor(index) {
-  const palette = ["#e6533c", "#f5b849", "#26bf94", "#23b7e5", "#845adf", "#fd7e14", "#20c997", "#6f42c1", "#d63384", "#0dcaf0"];
+  const palette = ["#e6533c", "#845adf", "#23b7e5", "#f5b849", "#26bf94", "#fd7e14", "#6f42c1", "#d63384", "#0dcaf0", "#20c997"];
   return palette[index % palette.length];
+}
+
+function usableTemp(label, celsius) {
+  const value = Number(celsius);
+  if (!Number.isFinite(value) || value <= 0) return false;
+  if (/calibration|AUXTIN/i.test(label || "")) return false;
+  return true;
+}
+
+function tempKind(label) {
+  const name = label || "";
+  if (name.startsWith("/") || /^(sd|nvme|hd|vd|xvd|dm-)/.test(name)) return "drive";
+  if (/coretemp|x86_pkg|PECI|CPUTIN|Package/i.test(name)) return "cpu";
+  return "system";
+}
+
+function nearestTemp(rows, ts) {
+  if (!rows || !rows.length) return null;
+  let best = rows[0];
+  let bestDiff = Math.abs((rows[0].ts || 0) - ts);
+  rows.forEach((row) => {
+    const diff = Math.abs((row.ts || 0) - ts);
+    if (diff < bestDiff) {
+      best = row;
+      bestDiff = diff;
+    }
+  });
+  return best;
+}
+
+function cpuTempFromMap(values) {
+  const packageTemp = values["coretemp Package id 0"] ?? values["x86_pkg_temp"];
+  if (packageTemp != null) return packageTemp;
+  const cores = Object.keys(values)
+    .filter((label) => /coretemp Core /i.test(label))
+    .map((label) => values[label]);
+  if (cores.length) return Math.max(...cores);
+  const cpuish = Object.keys(values)
+    .filter((label) => tempKind(label) === "cpu")
+    .map((label) => values[label]);
+  return cpuish.length ? Math.max(...cpuish) : null;
+}
+
+function systemTempFromMap(values) {
+  if (values["nct6798 SYSTIN"] != null) return values["nct6798 SYSTIN"];
+  const system = Object.keys(values)
+    .filter((label) => tempKind(label) === "system")
+    .map((label) => values[label]);
+  return system.length ? system[0] : null;
+}
+
+function liveTempLabels() {
+  const temps = (state.lastLive && state.lastLive.data && state.lastLive.data.temps) || [];
+  return new Set(temps.map((temp) => temp.label));
+}
+
+function tempsAtTime(ts) {
+  const allowed = liveTempLabels();
+  return Object.keys(state.tempHistory)
+    .sort()
+    .filter((label) => !allowed.size || allowed.has(label))
+    .map((label) => {
+      const row = nearestTemp(state.tempHistory[label], ts);
+      return row ? { label, celsius: Number(row.celsius) } : null;
+    })
+    .filter((temp) => temp && usableTemp(temp.label, temp.celsius));
+}
+
+function historyValueMap(ts) {
+  const values = {};
+  tempsAtTime(ts).forEach((temp) => {
+    values[temp.label] = temp.celsius;
+  });
+  return values;
 }
 
 function rememberDiskLabels(disks) {
@@ -165,47 +245,85 @@ function appendLiveTemps(data) {
   });
 }
 
+function renderTempNow(temps) {
+  const groups = { cpu: [], system: [], drive: [] };
+  temps.filter((temp) => usableTemp(temp.label, temp.celsius)).forEach((temp) => {
+    groups[tempKind(temp.label)].push(temp);
+  });
+  const titles = { cpu: "CPU", system: "System", drive: "Drives" };
+  els.tempsNow.innerHTML = ["cpu", "system", "drive"].map((key) => {
+    const rows = groups[key].sort((a, b) => a.label.localeCompare(b.label));
+    if (!rows.length) return "";
+    return `<div class="temp-group"><h3>${titles[key]}</h3><div class="chips">${
+      rows.map((temp) => `<span class="chip">${temp.label}: ${Number(temp.celsius).toFixed(1)}°C</span>`).join("")
+    }</div></div>`;
+  }).join("");
+  els.tempsNow.hidden = !els.tempsNow.innerHTML;
+}
+
 function renderTemps(data) {
-  const temps = (data && data.temps) || [];
+  const temps = ((data && data.temps) || []).filter((temp) => usableTemp(temp.label, temp.celsius));
   if (!temps.length && !Object.keys(state.tempHistory).length) {
     els.tempsEmpty.hidden = false;
     els.tempsChart.hidden = true;
+    els.tempsLegend.hidden = true;
+    els.tempsNow.hidden = true;
     els.tempsEmpty.textContent = "No sensors reported";
     return;
   }
   els.tempsEmpty.hidden = true;
   els.tempsChart.hidden = false;
-  const liveLabels = new Set(((data && data.temps) || []).map((temp) => temp.label));
-  const labels = Object.keys(state.tempHistory)
-    .filter((label) => !liveLabels.size || liveLabels.has(label))
-    .sort();
+  const liveLabels = new Set(temps.map((temp) => temp.label));
+  const sourceLabels = Object.keys(state.tempHistory).filter((label) => {
+    if (!usableTemp(label, 1)) return false;
+    return !liveLabels.size || liveLabels.has(label) || (state.tempHistory[label] || []).length;
+  });
   const timestampSet = new Set();
-  labels.forEach((label) => {
+  sourceLabels.forEach((label) => {
     (state.tempHistory[label] || []).forEach((row) => timestampSet.add(row.ts));
   });
   const timestamps = [...timestampSet].sort((a, b) => a - b);
-  const series = labels.map((label, index) => {
-    const rows = state.tempHistory[label] || [];
-    const values = timestamps.map((ts) => {
-      let best = rows[0];
-      let bestDiff = Infinity;
-      rows.forEach((row) => {
-        const diff = Math.abs((row.ts || 0) - ts);
-        if (diff < bestDiff) {
-          best = row;
-          bestDiff = diff;
-        }
-      });
-      return best ? Number(best.celsius) || 0 : 0;
+  const driveLabels = (temps.length
+    ? temps.filter((temp) => tempKind(temp.label) === "drive").map((temp) => temp.label)
+    : sourceLabels.filter((label) => tempKind(label) === "drive")
+  ).sort();
+  const series = [];
+  const cpuValues = timestamps.map((ts) => cpuTempFromMap(historyValueMap(ts)));
+  const systemValues = timestamps.map((ts) => systemTempFromMap(historyValueMap(ts)));
+  if (cpuValues.some((value) => value != null)) {
+    series.push({ label: "CPU", values: cpuValues.map((value) => value || 0), color: tempColor(0) });
+  }
+  if (systemValues.some((value) => value != null)) {
+    series.push({ label: "System", values: systemValues.map((value) => value || 0), color: tempColor(1) });
+  }
+  if (driveLabels.length) {
+    series.push({
+      label: "Drives",
+      values: timestamps.map((ts) => {
+        const values = driveLabels.map((label) => {
+          const row = nearestTemp(state.tempHistory[label], ts);
+          return row ? Number(row.celsius) : null;
+        }).filter((value) => value != null && value > 0);
+        return values.length ? Math.max(...values) : 0;
+      }),
+      color: tempColor(2),
     });
-    return { label, values, color: tempColor(index) };
-  });
+  }
+  els.tempsLegend.hidden = !series.length;
+  els.tempsLegend.innerHTML = series.map((item) => (
+    `<span><i class="swatch" style="background:${item.color}"></i>${item.label}</span>`
+  )).join("");
   drawChart(els.tempsChart, {
     timestamps,
     fill: false,
     yFormat: (value) => `${Number(value).toFixed(1)}°C`,
     series,
+    hoverSeries: false,
+    hoverDetails: (index) => tempsAtTime(timestamps[index]).map((temp) => (
+      `<span>${temp.label}: ${Number(temp.celsius).toFixed(1)}°C</span>`
+    )),
   });
+  renderTempNow(temps.length ? temps : tempsAtTime(timestamps[timestamps.length - 1] || 0));
 }
 
 function disksAtTime(ts) {
@@ -325,6 +443,7 @@ function drawChart(canvas, config) {
     compact,
     max,
     hoverDetails: config.hoverDetails,
+    hoverSeries: config.hoverSeries,
   };
   if (!canvas._hoverBound) {
     canvas.addEventListener("mousemove", onChartHover);
@@ -341,7 +460,7 @@ function onChartHover(event) {
   const x = event.clientX - rect.left;
   const ratio = chart.pointCount === 1 ? 0 : (x - chart.padL) / chart.plotW;
   const index = Math.max(0, Math.min(chart.pointCount - 1, Math.round(ratio * (chart.pointCount - 1))));
-  const valueLines = chart.series.map((item) => {
+  const valueLines = chart.hoverSeries === false ? [] : chart.series.map((item) => {
     const value = item.values[index];
     return `<span>${item.label}: ${chart.yFormat(value || 0)}</span>`;
   });
@@ -469,9 +588,115 @@ function renderIfaces(interfaces) {
   }).join("");
 }
 
+function fmtMhz(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  return `${Math.round(Number(value))} MHz`;
+}
+
+function cpuPackageTemp(temps) {
+  const values = {};
+  (temps || []).forEach((temp) => {
+    values[temp.label] = temp.celsius;
+  });
+  return cpuTempFromMap(values);
+}
+
+function renderCpuPage(data) {
+  const cpu = data.cpu || {};
+  const usage = document.getElementById("cpu-page-usage");
+  const load = document.getElementById("cpu-page-load");
+  const freq = document.getElementById("cpu-page-freq");
+  const freqSub = document.getElementById("cpu-page-freq-sub");
+  const cores = document.getElementById("cpu-page-cores");
+  const coresSub = document.getElementById("cpu-page-cores-sub");
+  const temp = document.getElementById("cpu-page-temp");
+  const tempSub = document.getElementById("cpu-page-temp-sub");
+  usage.textContent = `${Number(cpu.usage_pct || data.cpu_pct || 0).toFixed(1)}%`;
+  load.textContent = `load ${Number(cpu.load1 || data.load1 || 0).toFixed(2)} ${Number(cpu.load5 || data.load5 || 0).toFixed(2)} ${Number(cpu.load15 || data.load15 || 0).toFixed(2)}`;
+  freq.textContent = fmtMhz(cpu.freq_mhz);
+  freqSub.textContent = `min ${fmtMhz(cpu.min_mhz)} · max ${fmtMhz(cpu.max_mhz)}`;
+  cores.textContent = `${cpu.physical_cores || data.cpu_count || "—"} cores`;
+  coresSub.textContent = `${cpu.logical_cpus || data.cpu_count || "—"} threads · ${cpu.sockets || 1} socket${(cpu.sockets || 1) === 1 ? "" : "s"}`;
+  const packageTemp = cpuPackageTemp(data.temps);
+  temp.textContent = packageTemp == null ? "—" : `${Number(packageTemp).toFixed(1)}°C`;
+  tempSub.textContent = cpu.governor ? `governor ${cpu.governor}` : "package";
+
+  const info = [
+    ["Model", cpu.model || "—"],
+    ["Vendor", cpu.vendor || "—"],
+    ["Family / model / stepping", [cpu.family, cpu.model_id, cpu.stepping].filter(Boolean).join(" / ") || "—"],
+    ["Microcode", cpu.microcode || "—"],
+    ["Logical CPUs", cpu.logical_cpus || data.cpu_count || "—"],
+    ["Physical cores", cpu.physical_cores || "—"],
+    ["Threads per core", cpu.threads_per_core || "—"],
+    ["Cache", cpu.cache_size || "—"],
+  ];
+  document.getElementById("cpu-info").innerHTML = info.map(([label, value]) => (
+    `<div><small>${label}</small><strong>${value}</strong></div>`
+  )).join("");
+
+  document.getElementById("cpu-cores").innerHTML = (cpu.cores || []).map((core) => {
+    const pct = Math.max(0, Math.min(100, Number(core.usage_pct) || 0));
+    return `<tr>
+      <td>${core.id}</td>
+      <td>${pct.toFixed(1)}%<div class="usage-bar"><span style="width:${pct}%"></span></div></td>
+      <td>${fmtMhz(core.freq_mhz)}</td>
+      <td>${fmtMhz(core.min_mhz)}</td>
+      <td>${fmtMhz(core.max_mhz)}</td>
+      <td>${core.governor || "—"}</td>
+    </tr>`;
+  }).join("") || `<tr><td colspan="6">No logical CPUs reported</td></tr>`;
+
+  document.getElementById("cpu-caches").innerHTML = (cpu.caches || []).map((cache) => (
+    `<span class="chip">${cache.name}: ${cache.size}</span>`
+  )).join("") || `<span class="chip">No cache details reported</span>`;
+  document.getElementById("cpu-flags").innerHTML = (cpu.flags || []).map((flag) => (
+    `<span class="chip">${flag}</span>`
+  )).join("") || `<span class="chip">No flags reported</span>`;
+
+  const top = [...(data.processes || [])].sort((a, b) => Number(b.cpu_pct || 0) - Number(a.cpu_pct || 0)).slice(0, 15);
+  document.getElementById("cpu-procs").innerHTML = top.map((row) => (
+    `<tr><td>${row.pid}</td><td>${row.name}</td><td>${Number(row.cpu_pct || 0).toFixed(1)}%</td><td>${fmtBytes(row.rss)}</td></tr>`
+  )).join("") || `<tr><td colspan="4">No processes</td></tr>`;
+
+  if (state.lastHistory) renderCpuHistory(state.lastHistory);
+}
+
+function renderCpuHistory(history) {
+  const system = history.system || [];
+  drawChart(document.getElementById("cpu-page-hist"), {
+    max: 100,
+    timestamps: system.map((p) => p.ts),
+    yFormat: (value) => `${Math.round(value)}%`,
+    series: [{ label: "CPU", values: system.map((p) => p.cpu_pct), color: COLORS.cpu }],
+  });
+}
+
+function showPage(page) {
+  state.page = page === "cpu" ? "cpu" : "home";
+  els.pageHome.hidden = state.page !== "home";
+  els.pageCpu.hidden = state.page !== "cpu";
+  document.querySelectorAll(".sidebar a").forEach((link) => {
+    link.classList.toggle("active", link.dataset.page === state.page);
+  });
+  if (state.lastLive) renderLive(state.lastLive);
+  if (state.lastHistory) {
+    if (state.page === "cpu") renderCpuHistory(state.lastHistory);
+    else loadHistory();
+  }
+}
+
+function pageFromHash() {
+  return location.hash === "#cpu" ? "cpu" : "home";
+}
+
 function renderLive(payload) {
   state.lastLive = payload;
   const data = payload.data || {};
+  if (state.page === "cpu") {
+    renderCpuPage(data);
+    return;
+  }
   const sparks = payload.sparklines || [];
   const sparkTs = sparks.map((p) => p.ts);
   els.cpu.textContent = `${(data.cpu_pct || 0).toFixed(1)}%`;
@@ -643,6 +868,7 @@ async function loadHistory() {
   try {
     const response = await fetch("/api/history");
     const history = await response.json();
+    state.lastHistory = history;
     const system = history.system || [];
     const timestamps = system.map((p) => p.ts);
     state.driveTotals = {};
@@ -700,6 +926,7 @@ async function loadHistory() {
       ],
       hoverDetails: (index) => diskLines(disksAtTime(timestamps[index])),
     });
+    if (state.page === "cpu") renderCpuHistory(history);
   } catch (_err) {
     // History will fill in after the first samples land in PostgreSQL.
   }
@@ -720,6 +947,8 @@ function connect() {
 connect();
 loadHistory();
 setInterval(loadHistory, 30000);
+window.addEventListener("hashchange", () => showPage(pageFromHash()));
+showPage(pageFromHash());
 window.addEventListener("resize", () => {
   if (state.lastLive) renderLive(state.lastLive);
   loadHistory();

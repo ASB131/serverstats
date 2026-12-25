@@ -78,6 +78,8 @@ def _clk_tck() -> int:
 class Collector:
     def __init__(self) -> None:
         self.prev_cpu: tuple[int, int] | None = None
+        self.prev_cpu_cores: dict[str, tuple[int, int]] = {}
+        self.cpu_static: dict[str, Any] | None = None
         self.prev_disk: dict[str, tuple[int, int, float]] = {}
         self.prev_net: dict[str, tuple[int, int, float]] = {}
         self.prev_proc: dict[int, tuple[int, float]] = {}
@@ -128,6 +130,7 @@ class Collector:
             "uptime": self.uptime_seconds(),
             "cpu_pct": cpu_pct,
             "cpu_count": self.ncpu,
+            "cpu": self._cpu_details(cpu_pct, load1, load5, load15),
             "load1": load1,
             "load5": load5,
             "load15": load15,
@@ -419,6 +422,172 @@ class Collector:
         if total_delta <= 0:
             return 0.0
         return max(0.0, min(100.0, (1.0 - idle_delta / total_delta) * 100.0))
+
+    def _cpu_usage_from_stat(self, values: list[int], prev: tuple[int, int] | None) -> tuple[float, tuple[int, int]]:
+        idle = values[3] + (values[4] if len(values) > 4 else 0)
+        total = sum(values)
+        current = (idle, total)
+        if not prev:
+            return 0.0, current
+        idle_delta = idle - prev[0]
+        total_delta = total - prev[1]
+        if total_delta <= 0:
+            return 0.0, current
+        return max(0.0, min(100.0, (1.0 - idle_delta / total_delta) * 100.0)), current
+
+    def _per_cpu_usage(self) -> dict[str, float]:
+        usage: dict[str, float] = {}
+        current: dict[str, tuple[int, int]] = {}
+        try:
+            lines = _read_lines(os.path.join(HOST_PROC, "stat"))
+        except OSError:
+            return usage
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 5 or not parts[0].startswith("cpu") or parts[0] == "cpu":
+                continue
+            try:
+                values = [int(v) for v in parts[1:]]
+            except ValueError:
+                continue
+            pct, sample = self._cpu_usage_from_stat(values, self.prev_cpu_cores.get(parts[0]))
+            current[parts[0]] = sample
+            usage[parts[0]] = pct
+        self.prev_cpu_cores = current
+        return usage
+
+    def _read_cpuinfo(self) -> list[dict[str, str]]:
+        processors: list[dict[str, str]] = []
+        current: dict[str, str] = {}
+        try:
+            lines = _read_lines(os.path.join(HOST_PROC, "cpuinfo"))
+        except OSError:
+            return processors
+        for line in lines:
+            if not line.strip():
+                if current:
+                    processors.append(current)
+                    current = {}
+                continue
+            if ":" not in line:
+                continue
+            key, value = line.split(":", 1)
+            current[key.strip()] = value.strip()
+        if current:
+            processors.append(current)
+        return processors
+
+    def _cpu_static_info(self) -> dict[str, Any]:
+        if self.cpu_static is not None:
+            return self.cpu_static
+        processors = self._read_cpuinfo()
+        first = processors[0] if processors else {}
+        sockets = {item.get("physical id") for item in processors if item.get("physical id") is not None}
+        cores = {
+            (item.get("physical id"), item.get("core id"))
+            for item in processors
+            if item.get("core id") is not None
+        }
+        flags = first.get("flags", "").split()
+        caches = self._cpu_caches()
+        self.cpu_static = {
+            "model": first.get("model name") or first.get("Processor") or first.get("cpu model") or "Unknown",
+            "vendor": first.get("vendor_id") or first.get("CPU implementer") or "",
+            "family": first.get("cpu family") or "",
+            "model_id": first.get("model") or "",
+            "stepping": first.get("stepping") or "",
+            "microcode": first.get("microcode") or "",
+            "cache_size": first.get("cache size") or "",
+            "logical_cpus": len(processors) or self.ncpu,
+            "physical_cores": len(cores) or len(processors) or self.ncpu,
+            "sockets": len(sockets) or 1,
+            "flags": flags,
+            "caches": caches,
+        }
+        logical = int(self.cpu_static["logical_cpus"] or 1)
+        physical = int(self.cpu_static["physical_cores"] or 1)
+        self.cpu_static["threads_per_core"] = max(1, round(logical / physical))
+        return self.cpu_static
+
+    def _cpu_caches(self) -> list[dict[str, str]]:
+        caches: list[dict[str, str]] = []
+        root = os.path.join(HOST_SYS, "devices", "system", "cpu", "cpu0", "cache")
+        try:
+            indexes = sorted(os.listdir(root))
+        except OSError:
+            return caches
+        for index in indexes:
+            base = os.path.join(root, index)
+            try:
+                level = _read_text(os.path.join(base, "level")).strip()
+                kind = _read_text(os.path.join(base, "type")).strip()
+                size = _read_text(os.path.join(base, "size")).strip()
+            except OSError:
+                continue
+            caches.append({"name": f"L{level} {kind}", "size": size})
+        return caches
+
+    def _cpu_freq(self, cpu_name: str) -> dict[str, Any]:
+        base = os.path.join(HOST_SYS, "devices", "system", "cpu", cpu_name, "cpufreq")
+        info = {"freq_mhz": None, "min_mhz": None, "max_mhz": None, "governor": ""}
+        mapping = {
+            "freq_mhz": "scaling_cur_freq",
+            "min_mhz": "cpuinfo_min_freq",
+            "max_mhz": "cpuinfo_max_freq",
+        }
+        for key, filename in mapping.items():
+            try:
+                info[key] = int(_read_text(os.path.join(base, filename)).strip()) / 1000.0
+            except (OSError, ValueError):
+                info[key] = None
+        try:
+            info["governor"] = _read_text(os.path.join(base, "scaling_governor")).strip()
+        except OSError:
+            info["governor"] = ""
+        return info
+
+    def _cpu_details(self, cpu_pct: float, load1: float, load5: float, load15: float) -> dict[str, Any]:
+        static = self._cpu_static_info()
+        usage = self._per_cpu_usage()
+        processors = self._read_cpuinfo()
+        cores: list[dict[str, Any]] = []
+        names = sorted(usage, key=lambda name: int(name[3:]) if name[3:].isdigit() else 0)
+        if not names:
+            names = [f"cpu{index}" for index in range(int(static["logical_cpus"]))]
+        for name in names:
+            freq = self._cpu_freq(name)
+            mhz = freq["freq_mhz"]
+            if mhz is None:
+                index = int(name[3:]) if name[3:].isdigit() else -1
+                match = next((item for item in processors if item.get("processor") == str(index)), None)
+                try:
+                    mhz = float((match or {}).get("cpu MHz") or 0) or None
+                except ValueError:
+                    mhz = None
+            cores.append(
+                {
+                    "id": name,
+                    "usage_pct": usage.get(name, 0.0),
+                    "freq_mhz": mhz,
+                    "min_mhz": freq["min_mhz"],
+                    "max_mhz": freq["max_mhz"],
+                    "governor": freq["governor"],
+                }
+            )
+        freqs = [core["freq_mhz"] for core in cores if core["freq_mhz"]]
+        governors = sorted({core["governor"] for core in cores if core["governor"]})
+        return {
+            **static,
+            "usage_pct": cpu_pct,
+            "load1": load1,
+            "load5": load5,
+            "load15": load15,
+            "freq_mhz": (sum(freqs) / len(freqs)) if freqs else None,
+            "min_mhz": next((core["min_mhz"] for core in cores if core["min_mhz"] is not None), None),
+            "max_mhz": next((core["max_mhz"] for core in cores if core["max_mhz"] is not None), None),
+            "governor": ", ".join(governors),
+            "cores": cores,
+        }
 
     def _memory(self) -> dict[str, int]:
         info: dict[str, int] = {}

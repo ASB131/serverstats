@@ -8,7 +8,15 @@
 </head>
 <body>
   <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">serverstats</div>
+      <nav>
+        <a href="#home" data-page="home">Home</a>
+        <a href="#cpu" data-page="cpu">CPU</a>
+      </nav>
+    </aside>
     <main>
+      <div id="page-home">
       <section class="cards" id="overview">
         <article class="kpi">
           <div class="kpi-top">
@@ -76,11 +84,13 @@
         <div class="panel-head">
           <div>
             <h2>Temperatures</h2>
-            <p class="hint">Hardware sensors reported by the host</p>
+            <p class="hint">CPU, system, and hottest drive. Current readings are grouped below, and hover shows every sensor.</p>
           </div>
         </div>
         <div id="temps-empty" class="chips">No sensors reported</div>
+        <div id="temps-legend" class="legend" hidden></div>
         <canvas id="temps-chart" height="220" hidden></canvas>
+        <div id="temps-now" class="temp-groups" hidden></div>
       </section>
 
       <section class="panel" id="history">
@@ -247,6 +257,98 @@
           </table>
         </div>
       </section>
+      </div>
+
+      <div id="page-cpu" hidden>
+        <section class="cards" id="cpu-overview">
+          <article class="kpi">
+            <div class="kpi-top"><span>Usage</span><i class="dot cpu"></i></div>
+            <div class="metric" id="cpu-page-usage">—</div>
+            <div class="sub" id="cpu-page-load">load —</div>
+          </article>
+          <article class="kpi">
+            <div class="kpi-top"><span>Frequency</span></div>
+            <div class="metric" id="cpu-page-freq">—</div>
+            <div class="sub" id="cpu-page-freq-sub">min — · max —</div>
+          </article>
+          <article class="kpi">
+            <div class="kpi-top"><span>Cores</span></div>
+            <div class="metric" id="cpu-page-cores">—</div>
+            <div class="sub" id="cpu-page-cores-sub">threads —</div>
+          </article>
+          <article class="kpi">
+            <div class="kpi-top"><span>Temperature</span></div>
+            <div class="metric" id="cpu-page-temp">—</div>
+            <div class="sub" id="cpu-page-temp-sub">package —</div>
+          </article>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Processor</h2>
+              <p class="hint">Read-only CPU identity from the host</p>
+            </div>
+          </div>
+          <div id="cpu-info" class="info-grid"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Logical CPUs</h2>
+              <p class="hint">Live usage and frequency for each thread</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>CPU</th><th>Usage</th><th>Frequency</th><th>Min</th><th>Max</th><th>Governor</th></tr>
+              </thead>
+              <tbody id="cpu-cores"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>24 hour CPU history</h2>
+              <p class="hint">Stored in PostgreSQL, last 24 hours</p>
+            </div>
+          </div>
+          <canvas id="cpu-page-hist" height="180"></canvas>
+        </section>
+
+        <section class="split">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Caches and flags</h2>
+                <p class="hint">Reported cache sizes and instruction flags</p>
+              </div>
+            </div>
+            <div id="cpu-caches" class="chips"></div>
+            <div id="cpu-flags" class="chips cpu-flags"></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Top processes</h2>
+                <p class="hint">Highest CPU use right now</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>PID</th><th>Name</th><th>CPU</th><th>RAM</th></tr>
+                </thead>
+                <tbody id="cpu-procs"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </div>
     </main>
   </div>
 
