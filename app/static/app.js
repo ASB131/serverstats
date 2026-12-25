@@ -175,7 +175,10 @@ function renderTemps(data) {
   }
   els.tempsEmpty.hidden = true;
   els.tempsChart.hidden = false;
-  const labels = Object.keys(state.tempHistory).sort();
+  const liveLabels = new Set(((data && data.temps) || []).map((temp) => temp.label));
+  const labels = Object.keys(state.tempHistory)
+    .filter((label) => !liveLabels.size || liveLabels.has(label))
+    .sort();
   const timestampSet = new Set();
   labels.forEach((label) => {
     (state.tempHistory[label] || []).forEach((row) => timestampSet.add(row.ts));
