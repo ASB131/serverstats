@@ -455,6 +455,7 @@ class Collector:
 
     def _temps(self) -> list[dict[str, Any]]:
         temps: list[dict[str, Any]] = []
+        disk_labels = self._disk_labels()
         hwmon_root = os.path.join(HOST_SYS, "class", "hwmon")
         try:
             chips = os.listdir(hwmon_root)
@@ -484,6 +485,9 @@ class Collector:
                     label = f"{chip_name} {_read_text(label_path).strip()}"
                 except OSError:
                     label = f"{chip_name} {prefix}"
+                block = self._hwmon_block(base)
+                if block:
+                    label = disk_labels.get(block) or block
                 temps.append({"label": label, "celsius": raw / 1000.0})
 
         thermal_root = os.path.join(HOST_SYS, "class", "thermal")
@@ -504,8 +508,31 @@ class Collector:
             if any(abs(item["celsius"] - raw / 1000.0) < 0.2 and label in item["label"] for item in temps):
                 continue
             temps.append({"label": label, "celsius": raw / 1000.0})
+        seen: dict[str, int] = {}
+        for item in temps:
+            count = seen.get(item["label"], 0) + 1
+            seen[item["label"]] = count
+            if count > 1:
+                item["label"] = f"{item['label']} {count}"
         temps.sort(key=lambda item: item["label"])
         return temps
+
+    def _hwmon_block(self, base: str) -> str:
+        device = os.path.join(base, "device")
+        if not os.path.exists(device):
+            return ""
+        real = os.path.realpath(device)
+        for candidate in (
+            os.path.join(real, "block"),
+            os.path.join(os.path.dirname(real), "block"),
+        ):
+            try:
+                names = sorted(os.listdir(candidate))
+            except OSError:
+                continue
+            if names:
+                return names[0]
+        return ""
 
     def _disk_io(self, now: float) -> list[dict[str, Any]]:
         disks: list[dict[str, Any]] = []
