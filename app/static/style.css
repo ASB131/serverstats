@@ -160,6 +160,15 @@ main { padding: 16px 24px 32px; }
 .mem-stack .buffers { background: var(--up); }
 .mem-stack .free { background: var(--good); }
 
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+.fs-row.all-row strong { color: var(--primary); }
 input[type="search"] {
   background: #fff;
   color: var(--text);

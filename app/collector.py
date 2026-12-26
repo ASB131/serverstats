@@ -88,6 +88,7 @@ class Collector:
         self.prev_proc: dict[int, tuple[int, float]] = {}
         self.proc_cpu_hist: dict[tuple[int, str], deque[tuple[float, float]]] = {}
         self.prev_container: dict[str, dict[str, float]] = {}
+        self.container_hist: dict[str, deque[tuple[float, float, float, float]]] = {}
         self.disk_usage: list[dict[str, Any]] = []
         self.prev_vmstat: tuple[dict[str, int], float] | None = None
         self.speedtest_cache: tuple[float, dict[str, Any]] | None = None
@@ -328,6 +329,15 @@ class Collector:
                             "cpu": float(stats["cpu_total"]),
                             "system": float(stats["system_cpu"]),
                         }
+                        hist = self.container_hist.setdefault(cid, deque())
+                        hist.append((now, net_rx_bps, net_tx_bps, cpu_pct))
+                        cutoff = now - 60.0
+                        while hist and hist[0][0] < cutoff:
+                            hist.popleft()
+                        count = len(hist) or 1
+                        net_rx_bps = sum(item[1] for item in hist) / count
+                        net_tx_bps = sum(item[2] for item in hist) / count
+                        cpu_pct = sum(item[3] for item in hist) / count
                         seen.add(cid)
                     out.append(
                         {
@@ -349,6 +359,9 @@ class Collector:
                     )
                 self.prev_container = {
                     cid: sample for cid, sample in self.prev_container.items() if cid in seen
+                }
+                self.container_hist = {
+                    cid: hist for cid, hist in self.container_hist.items() if cid in seen
                 }
                 out.sort(key=lambda row: (row["state"] != "running", row["name"]))
                 return out

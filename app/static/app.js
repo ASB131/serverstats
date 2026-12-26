@@ -13,6 +13,7 @@ const state = {
   lastHistory: null,
   page: "home",
   expandedGroups: new Set(),
+  hideVirtualIfaces: localStorage.getItem("hideVirtualIfaces") !== "0",
 };
 
 const COLORS = {
@@ -67,6 +68,15 @@ document.getElementById("net-conn-filter").addEventListener("input", (event) => 
   state.netConnFilter = event.target.value.toLowerCase();
   if (state.lastLive) renderLive(state.lastLive);
 });
+const hideVirtualIfaces = document.getElementById("hide-virtual-ifaces");
+if (hideVirtualIfaces) {
+  hideVirtualIfaces.checked = state.hideVirtualIfaces;
+  hideVirtualIfaces.addEventListener("change", (event) => {
+    state.hideVirtualIfaces = event.target.checked;
+    localStorage.setItem("hideVirtualIfaces", state.hideVirtualIfaces ? "1" : "0");
+    if (state.lastLive) renderLive(state.lastLive);
+  });
+}
 els.containers.addEventListener("click", (event) => {
   const row = event.target.closest("tr.group-row");
   if (!row) return;
@@ -1011,44 +1021,44 @@ function renderNetworkPage(data) {
   document.getElementById("net-page-conns-sub").textContent = `${inbound} in · ${outbound} out · ${listen} listen`;
   document.getElementById("net-page-ifaces").textContent = String(interfaces.filter((iface) => iface.name !== "lo").length);
   document.getElementById("net-page-ifaces-sub").textContent = `${net.interfaces_up || 0} up · ${net.physical_up || 0} physical up`;
+  const gatewayIface = interfaces.find((iface) => iface.name === net.gateway_iface);
+  const lanAddress = ((gatewayIface && gatewayIface.ipv4) || [])[0] || "";
+  const dns = (net.dns || []).filter((ip) => ip !== "127.0.0.1" && ip !== "::1");
   document.getElementById("net-page-summary").textContent = [
     net.hostname || data.hostname || "",
-    (net.local_ipv4 || []).filter((ip) => !ip.startsWith("127.")).join(", "),
+    lanAddress,
     net.gateway ? `gateway ${net.gateway}${net.gateway_iface ? ` via ${net.gateway_iface}` : ""}` : "",
-    (net.dns || []).length ? `DNS ${(net.dns || []).join(", ")}` : "",
+    dns.length ? `DNS ${dns.join(", ")}` : "",
   ].filter(Boolean).join(" · ") || "—";
 
   renderSpeedtest(net.speedtest || {});
 
-  const visibleIfaces = interfaces.filter((iface) => iface.name !== "lo" && !iface.name.startsWith("veth"));
-  document.getElementById("net-ifaces").innerHTML = visibleIfaces.map((iface) => {
+  const visibleIfaces = interfaces.filter((iface) => {
+    if (iface.name === "lo" || iface.name.startsWith("veth")) return false;
+    if (state.hideVirtualIfaces && !iface.physical) return false;
+    return true;
+  });
+  const overall = visibleIfaces.reduce((sum, iface) => {
     const total = state.ifaceTotals[iface.name] || {};
-    const address = (iface.ipv4 || [])[0] || (iface.ipv6 || []).find((ip) => !String(ip).startsWith("fe80:")) || "";
-    const speed = Number(iface.speed_mbps) || 0;
-    const usedMbps = (Math.max(Number(iface.rx_bps) || 0, Number(iface.tx_bps) || 0) * 8) / 1_000_000;
-    const pct = speed ? Math.max(0, Math.min(100, (usedMbps / speed) * 100)) : 0;
-    const tone = pct >= 90 ? "bad" : pct >= 75 ? "warn" : "";
-    const errors = (iface.rx_errs || 0) + (iface.tx_errs || 0);
-    const drops = (iface.rx_drop || 0) + (iface.tx_drop || 0);
-    const meta = [
-      address,
-      iface.state || "",
-      speed ? `${speed} Mb/s` : "",
-      errors ? `${errors} errors` : "",
-      drops ? `${drops} drops` : "",
-    ].filter(Boolean).join(" · ");
-    return `<div class="fs-row">
-      <div class="fs-name">
-        <strong>${iface.name}${iface.physical ? "" : " <span class='sub'>virtual</span>"}</strong>
-        <small>${meta || "No address"}</small>
-        ${speed ? `<div class="progress ${tone}"><span style="width:${pct}%"></span></div>` : ""}
-      </div>
-      <div class="fs-stats">
-        ${fmtRate(iface.rx_bps)} down · ${fmtRate(iface.tx_bps)} up
-        <small>${speed ? `${pct.toFixed(1)}% of ${speed} Mb/s · ` : ""}${fmtBytes(total.rx_bytes || 0)} / ${fmtBytes(total.tx_bytes || 0)} in 24h</small>
-      </div>
-    </div>`;
-  }).join("") || "No interfaces reported";
+    sum.rx_bps += Number(iface.rx_bps || 0);
+    sum.tx_bps += Number(iface.tx_bps || 0);
+    sum.rx_bytes += Number(total.rx_bytes || 0);
+    sum.tx_bytes += Number(total.tx_bytes || 0);
+    if (iface.physical) sum.speed += Number(iface.speed_mbps) || 0;
+    return sum;
+  }, { rx_bps: 0, tx_bps: 0, rx_bytes: 0, tx_bytes: 0, speed: 0 });
+  const gatewaySpeed = Number((gatewayIface && gatewayIface.speed_mbps) || 0);
+  document.getElementById("net-ifaces").innerHTML = [
+    renderIfaceRow({
+      name: "all",
+      physical: true,
+      rx_bps: overall.rx_bps,
+      tx_bps: overall.tx_bps,
+      speed_mbps: gatewaySpeed || overall.speed,
+      state: `${visibleIfaces.length} shown`,
+    }, { rx_bytes: overall.rx_bytes, tx_bytes: overall.tx_bytes }, true),
+    ...visibleIfaces.map((iface) => renderIfaceRow(iface, state.ifaceTotals[iface.name] || {})),
+  ].join("") || "No interfaces reported";
 
   document.getElementById("net-routes").innerHTML = (net.routes || []).map((route) => (
     `<tr><td>${route.iface}</td><td>${route.destination}</td><td>${route.gateway}</td><td>${route.mask}</td><td>${route.metric}</td></tr>`
@@ -1121,11 +1131,38 @@ function fmtMbps(value) {
   return `${Number(value).toFixed(1)} Mbps`;
 }
 
+function renderIfaceRow(iface, total, overall = false) {
+  const address = (iface.ipv4 || [])[0] || (iface.ipv6 || []).find((ip) => !String(ip).startsWith("fe80:")) || "";
+  const speed = Number(iface.speed_mbps) || 0;
+  const usedMbps = (Math.max(Number(iface.rx_bps) || 0, Number(iface.tx_bps) || 0) * 8) / 1_000_000;
+  const pct = speed ? Math.max(0, Math.min(100, (usedMbps / speed) * 100)) : 0;
+  const tone = pct >= 90 ? "bad" : pct >= 75 ? "warn" : "";
+  const errors = (iface.rx_errs || 0) + (iface.tx_errs || 0);
+  const drops = (iface.rx_drop || 0) + (iface.tx_drop || 0);
+  const meta = [
+    address,
+    iface.state || "",
+    speed ? `${speed} Mb/s` : "",
+    errors ? `${errors} errors` : "",
+    drops ? `${drops} drops` : "",
+  ].filter(Boolean).join(" · ");
+  return `<div class="fs-row${overall ? " all-row" : ""}">
+    <div class="fs-name">
+      <strong>${iface.name}${iface.physical || overall ? "" : " <span class='sub'>virtual</span>"}</strong>
+      <small>${meta || "No address"}</small>
+      ${speed ? `<div class="progress ${tone}"><span style="width:${pct}%"></span></div>` : ""}
+    </div>
+    <div class="fs-stats">
+      ${fmtRate(iface.rx_bps)} down · ${fmtRate(iface.tx_bps)} up
+      <small>${speed ? `${pct.toFixed(1)}% of ${speed} Mb/s · ` : ""}${fmtBytes(total.rx_bytes || 0)} / ${fmtBytes(total.tx_bytes || 0)} in 24h</small>
+    </div>
+  </div>`;
+}
+
 function renderSpeedtest(speedtest) {
   const empty = document.getElementById("speedtest-empty");
   const now = document.getElementById("speedtest-now");
   const latest = speedtest.latest;
-  const history = speedtest.history || [];
   if (!latest) {
     empty.hidden = false;
     now.hidden = true;
@@ -1142,24 +1179,6 @@ function renderSpeedtest(speedtest) {
   document.getElementById("speedtest-server").textContent = latest.server || "server —";
   document.getElementById("speedtest-isp").textContent = latest.isp || "—";
   document.getElementById("speedtest-location").textContent = latest.location || "—";
-  drawChart(document.getElementById("speedtest-chart"), {
-    timestamps: history.map((row) => row.ts),
-    fill: false,
-    yFormat: (value) => `${Math.round(value)}`,
-    series: [
-      { label: "Download", values: history.map((row) => row.download_mbps), color: COLORS.down },
-      { label: "Upload", values: history.map((row) => row.upload_mbps), color: COLORS.up },
-    ],
-  });
-  document.getElementById("speedtest-rows").innerHTML = [...history].reverse().map((row) => (
-    `<tr>
-      <td>${row.ts ? fmtTime(row.ts, true) : "—"}</td>
-      <td>${fmtMbps(row.download_mbps)}</td>
-      <td>${fmtMbps(row.upload_mbps)}</td>
-      <td>${row.ping_ms == null ? "—" : `${Number(row.ping_ms).toFixed(1)} ms`}</td>
-      <td>${row.server || "—"}</td>
-    </tr>`
-  )).join("");
 }
 
 function renderNetworkLiveCharts() {
@@ -1188,12 +1207,22 @@ function renderNetworkLiveCharts() {
 
 function renderNetworkHistory(history) {
   const system = history.system || [];
+  const speedtest = history.speedtest || [];
   drawChart(document.getElementById("net-page-hist"), {
     timestamps: system.map((p) => p.ts),
     yFormat: fmtRate,
     series: [
       { label: "Download", values: system.map((p) => p.net_rx_bps), color: COLORS.down },
       { label: "Upload", values: system.map((p) => p.net_tx_bps), color: COLORS.up },
+    ],
+  });
+  drawChart(document.getElementById("net-page-hist-speedtest"), {
+    timestamps: speedtest.map((row) => row.ts),
+    fill: false,
+    yFormat: (value) => `${Math.round(value)}`,
+    series: [
+      { label: "Download", values: speedtest.map((row) => row.download_mbps), color: COLORS.down },
+      { label: "Upload", values: speedtest.map((row) => row.upload_mbps), color: COLORS.up },
     ],
   });
 }

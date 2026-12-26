@@ -388,6 +388,15 @@ def fetch_history(max_points: int = 720) -> dict[str, Any]:
             """,
             (HISTORY_HOURS,),
         ).fetchall()
+        speedtest_rows = conn.execute(
+            """
+            SELECT EXTRACT(EPOCH FROM ts) AS ts, download_mbps, upload_mbps, ping_ms
+            FROM speedtest_results
+            WHERE ts >= NOW() - (%s * INTERVAL '1 hour')
+            ORDER BY ts
+            """,
+            (HISTORY_HOURS,),
+        ).fetchall()
         iface_totals = conn.execute(
             """
             SELECT iface,
@@ -415,6 +424,7 @@ def fetch_history(max_points: int = 720) -> dict[str, Any]:
         "cores": _group_downsample(core_rows, "cpu", max_points),
         "drive_totals": [_drive_total(row) for row in drive_totals],
         "iface_totals": [_iface_total(row) for row in iface_totals],
+        "speedtest": [_clean_row(row) for row in speedtest_rows],
     }
 
 
