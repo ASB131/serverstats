@@ -85,6 +85,94 @@ PINNED_SYSTEMD_UNITS = frozenset(
 
 _CRON_ENV_LINE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
+_CRON_DOW_NAMES = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+
+
+def _cron_field_label(value: str, names: tuple[str, ...] | None = None) -> str:
+    value = value.strip()
+    if value == "*":
+        return ""
+    if value.startswith("*/"):
+        return f"every {value[2:]}"
+    if names and value.isdigit():
+        idx = int(value)
+        if 0 <= idx < len(names):
+            return names[idx]
+        if names is _CRON_DOW_NAMES and idx == 7:
+            return "Sun"
+    if "-" in value and "," not in value:
+        start, end = value.split("-", 1)
+        if names and start.isdigit() and end.isdigit():
+            return f"{names[int(start)]}–{names[int(end)]}"
+        return f"{start}–{end}"
+    return value
+
+
+def _cron_time_label(minute: str, hour: str) -> str:
+    if minute == "*" and hour == "*":
+        return ""
+    if minute.startswith("*/") and hour == "*":
+        step = minute[2:]
+        return f"every {step} minutes"
+    if hour.startswith("*/") and minute in {"0", "00"}:
+        return f"every {hour[2:]} hours"
+    if minute.isdigit() and hour.isdigit():
+        return f"{int(hour):02d}:{int(minute):02d}"
+    if minute == "0" and hour == "*":
+        return "every hour on the hour"
+    if minute.isdigit() and hour == "*":
+        return f"every hour at :{int(minute):02d}"
+    return f"at {hour}:{minute}"
+
+
+def _humanize_cron_schedule(schedule: str) -> str:
+    fields = schedule.split()
+    if len(fields) != 5:
+        return schedule
+    minute, hour, dom, month, dow = fields
+    if all(part == "*" for part in fields):
+        return "Every minute"
+    time_part = _cron_time_label(minute, hour)
+    dom_part = _cron_field_label(dom)
+    month_part = _cron_field_label(month)
+    dow_part = _cron_field_label(dow, _CRON_DOW_NAMES)
+
+    if dom == month == dow == "*" and time_part:
+        if time_part.startswith("every "):
+            return time_part[0].upper() + time_part[1:]
+        return f"Daily at {time_part}"
+
+    if dom == "*" and month == "*" and dow != "*" and time_part:
+        when = dow_part or dow
+        if time_part.startswith("every "):
+            return f"{time_part[0].upper() + time_part[1:]} on {when}"
+        return f"Weekly on {when} at {time_part}"
+
+    if dom != "*" and month == "*" and dow == "*" and time_part:
+        return f"Monthly on day(s) {dom} at {time_part}"
+
+    if dom != "*" and dow != "*" and time_part:
+        bits = [f"at {time_part}"] if not time_part.startswith("every") else [time_part]
+        if dom_part or dom != "*":
+            bits.append(f"day(s) {dom_part or dom}")
+        if dow_part:
+            bits.append(f"on {dow_part}")
+        return " ".join(bits).capitalize()
+
+    if month != "*" and time_part:
+        return f"At {time_part}, month(s) {month_part or month}"
+
+    parts = []
+    if time_part:
+        parts.append(time_part)
+    if dom_part:
+        parts.append(f"day {dom_part}")
+    if month_part:
+        parts.append(f"month {month_part}")
+    if dow_part:
+        parts.append(f"{dow_part}")
+    return " · ".join(parts) if parts else schedule
+
 
 def _read_text(path: str) -> str:
     with open(path, "r", encoding="utf-8", errors="replace") as handle:
@@ -2370,6 +2458,7 @@ class Collector:
                     "source": source,
                     "user": user,
                     "schedule": schedule,
+                    "schedule_human": _humanize_cron_schedule(schedule),
                     "command": command,
                 }
             )
@@ -2493,8 +2582,19 @@ class Collector:
         )
 
     def _systemd_runtime_state(self, unit: str) -> dict[str, str]:
-        path = self._host_join("run", "systemd", "units", unit)
-        if not os.path.isfile(path):
+        candidates = [
+            self._host_join("run", "systemd", "units", unit),
+            self._host_join("run", "systemd", "transient", unit),
+        ]
+        path = ""
+        for candidate in candidates:
+            try:
+                if os.path.isfile(candidate) or os.path.islink(candidate):
+                    path = candidate
+                    break
+            except OSError:
+                continue
+        if not path:
             return {"active": "inactive", "sub": "", "load": "not-found"}
         state: dict[str, str] = {}
         try:

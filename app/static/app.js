@@ -1580,8 +1580,10 @@ function htmlEscape(value) {
     .replace(/"/g, "&quot;");
 }
 
-function schedulesStateClass(active) {
+function schedulesStateClass(active, sub) {
   const state = String(active || "").toLowerCase();
+  const subState = String(sub || "").toLowerCase();
+  if (state === "active" && subState === "waiting") return "waiting";
   if (state === "active") return "active";
   if (state === "failed") return "failed";
   if (state === "waiting") return "waiting";
@@ -1592,7 +1594,7 @@ function schedulesStateClass(active) {
 function formatSchedulesState(row) {
   const active = row.active || "unknown";
   const sub = row.sub ? ` · ${row.sub}` : "";
-  return `<span class="schedules-state ${schedulesStateClass(active)}">${htmlEscape(active)}${htmlEscape(sub)}</span>`;
+  return `<span class="schedules-state ${schedulesStateClass(active, row.sub)}">${htmlEscape(active)}${htmlEscape(sub)}</span>`;
 }
 
 function renderSchedulesPage(data) {
@@ -1614,7 +1616,7 @@ function renderSchedulesPage(data) {
     banner.textContent = "No failed systemd units detected";
   }
 
-  const running = services.filter((row) => row.active === "active").length;
+  const running = services.filter((row) => row.active === "active" && row.sub === "running").length;
   document.getElementById("schedules-overview-grid").innerHTML = [
     ["Cron jobs", String(cron.length)],
     ["Timers", String(timers.length)],
@@ -1630,7 +1632,8 @@ function renderSchedulesPage(data) {
   cronTable.hidden = !hasCron;
   if (hasCron) {
     cronBody.innerHTML = cron.map((row) => (
-      `<tr><td>${htmlEscape(row.schedule)}</td><td>${htmlEscape(row.user)}</td>`
+      `<tr><td>${htmlEscape(row.schedule)}</td><td>${htmlEscape(row.schedule_human || row.schedule)}</td>`
+      + `<td>${htmlEscape(row.user)}</td>`
       + `<td class="sched-cmd">${htmlEscape(row.command)}</td><td>${htmlEscape(row.source)}</td></tr>`
     )).join("");
   }
