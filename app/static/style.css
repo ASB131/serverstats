@@ -325,6 +325,95 @@ th.sortable:hover, th.sortable.sorted { color: var(--text); }
 th.sortable.sorted.desc::after { content: " ↓"; }
 th.sortable.sorted.asc::after { content: " ↑"; }
 
+.fans-status-banner {
+  padding: 12px 14px;
+  border-radius: 10px;
+  margin-bottom: 14px;
+  font-size: 0.92rem;
+  border: 1px solid var(--line);
+}
+.fans-status-banner.ok {
+  background: #eef9f4;
+  border-color: #c5e8d6;
+}
+.fans-status-banner.warn {
+  background: #fff8ea;
+  border-color: #f0dfa8;
+}
+.fans-status-banner.bad {
+  background: #fff1f1;
+  border-color: #f3c9c9;
+}
+.fan-list { display: flex; flex-direction: column; gap: 12px; }
+.fan-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  background: #fff;
+  box-shadow: var(--shadow);
+}
+.fan-card h3 {
+  margin: 0 0 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+.fan-card h3 small {
+  color: var(--muted);
+  font-weight: 500;
+}
+.fan-columns {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+.fan-col {
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+.fan-col-title {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.fan-temp-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: #eef1f6;
+  margin-top: 8px;
+  position: relative;
+  overflow: hidden;
+}
+.fan-temp-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #26bf94, #f5b849, #e6533c);
+}
+.fan-chip-list { display: flex; flex-direction: column; gap: 12px; }
+.fan-chip-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--panel-2);
+}
+.fan-chip-card h3 { margin: 0 0 8px; font-size: 0.95rem; }
+.fan-chip-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 860px) {
+  .fan-columns, .fan-chip-grid { grid-template-columns: 1fr; }
+}
 .drive-list { display: flex; flex-direction: column; gap: 12px; }
 .drive-card {
   border: 1px solid var(--line);

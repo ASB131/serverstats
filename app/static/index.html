@@ -16,6 +16,7 @@
         <a href="#ram" data-page="ram">RAM</a>
         <a href="#network" data-page="network">Network</a>
         <a href="#drives" data-page="drives">Drives</a>
+        <a href="#fans" data-page="fans">Fans</a>
       </nav>
     </aside>
     <main>
@@ -863,6 +864,40 @@
             </div>
           </div>
           <div id="drives-list" class="drive-list"></div>
+        </section>
+      </div>
+
+      <div id="page-fans" hidden>
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Fan control</h2>
+              <p class="hint">Live readings from host sensors and your /etc/fancontrol mapping (read-only)</p>
+            </div>
+          </div>
+          <div id="fans-status-banner" class="fans-status-banner"></div>
+          <div id="fans-status-grid" class="info-grid"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Configured channels</h2>
+              <p class="hint">PWM outputs managed by fancontrol when the service is running</p>
+            </div>
+          </div>
+          <div id="fans-channels-empty" class="chips">No fancontrol configuration found on the host</div>
+          <div id="fans-channels" class="fan-list" hidden></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Hardware monitors</h2>
+              <p class="hint">All hwmon chips that expose fans, PWM, or temperature sensors</p>
+            </div>
+          </div>
+          <div id="fans-chips" class="fan-chip-list"></div>
         </section>
       </div>
     </main>

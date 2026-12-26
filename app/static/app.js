@@ -55,6 +55,7 @@ const els = {
   pageRam: document.getElementById("page-ram"),
   pageNetwork: document.getElementById("page-network"),
   pageDrives: document.getElementById("page-drives"),
+  pageFans: document.getElementById("page-fans"),
 };
 
 document.getElementById("proc-filter").addEventListener("input", (event) => {
@@ -1368,6 +1369,126 @@ function renderDriveSmartSection(smart) {
   return `<section class="drive-smart-block"><small class="drive-col-title">SMART</small>${renderDriveKvTable(rows)}</section>`;
 }
 
+function fanTempBarPct(channel) {
+  const min = Number(channel.mintemp);
+  const max = Number(channel.maxtemp);
+  const temp = Number(channel.temp_c);
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min || !Number.isFinite(temp)) return null;
+  return Math.max(0, Math.min(100, ((temp - min) / (max - min)) * 100));
+}
+
+function renderFanChannel(channel) {
+  const fanLabel = (channel.fan || "").split("/").pop() || "fan";
+  const pwmLabel = (channel.pwm || "").split("/").pop() || "pwm";
+  const barPct = fanTempBarPct(channel);
+  const tempHint =
+    channel.mintemp != null && channel.maxtemp != null
+      ? `${channel.mintemp}°C – ${channel.maxtemp}°C curve`
+      : "—";
+  return `<article class="fan-card">
+    <h3>${pwmLabel.toUpperCase()} · ${fanLabel} <small>${channel.chip_name || channel.chip || ""}</small></h3>
+    <div class="fan-columns">
+      <section class="fan-col">
+        <small class="fan-col-title">Fan</small>
+        ${renderDriveKvTable([
+          ["RPM", channel.fan_rpm != null ? String(channel.fan_rpm) : "—"],
+          ["Sensor", channel.fan || "—"],
+        ])}
+      </section>
+      <section class="fan-col">
+        <small class="fan-col-title">PWM</small>
+        ${renderDriveKvTable([
+          ["Duty", channel.pwm_pct != null ? `${channel.pwm_pct}%` : "—"],
+          ["Raw", channel.pwm_raw != null ? String(channel.pwm_raw) : "—"],
+          ["Mode", channel.pwm_enable_label || "—"],
+          ["Min PWM", channel.minpwm != null ? String(channel.minpwm) : "—"],
+          ["Max PWM", channel.maxpwm != null ? String(channel.maxpwm) : "—"],
+        ])}
+        <div class="usage-bar" title="PWM duty"><span style="width:${channel.pwm_pct != null ? channel.pwm_pct : 0}%"></span></div>
+      </section>
+      <section class="fan-col">
+        <small class="fan-col-title">Temperature source</small>
+        ${renderDriveKvTable([
+          ["Reading", channel.temp_c != null ? `${Number(channel.temp_c).toFixed(1)} °C` : "—"],
+          ["Label", channel.temp_label || "—"],
+          ["Source", `${channel.temp_chip_name || ""} ${channel.temp_sensor || ""}`.trim() || "—"],
+          ["Curve", tempHint],
+          ["Min start", channel.minstart != null ? String(channel.minstart) : "—"],
+          ["Min stop", channel.minstop != null ? String(channel.minstop) : "—"],
+        ])}
+        ${barPct != null ? `<div class="fan-temp-bar" title="Position on fancontrol curve"><span style="width:${barPct.toFixed(1)}%"></span></div>` : ""}
+      </section>
+    </div>
+  </article>`;
+}
+
+function renderFanChip(chip) {
+  const fanRows = (chip.fans || [])
+    .map((fan) => `<tr><td>${fan.id}</td><td>${fan.rpm != null ? fan.rpm : "—"}</td><td>${fan.min != null ? fan.min : "—"}</td></tr>`)
+    .join("");
+  const pwmRows = (chip.pwms || [])
+    .map((pwm) => `<tr><td>${pwm.id}</td><td>${pwm.pwm_pct != null ? `${pwm.pwm_pct}%` : "—"}</td><td>${pwm.enable_label || "—"}</td></tr>`)
+    .join("");
+  const tempRows = (chip.temps || [])
+    .map((temp) => `<tr><td>${temp.label || temp.id}</td><td>${temp.celsius != null ? `${Number(temp.celsius).toFixed(1)} °C` : "—"}</td></tr>`)
+    .join("");
+  const table = (title, head, rows) => {
+    if (!rows) return "";
+    return `<section><small class="fan-col-title">${title}</small><table class="compact-table"><thead>${head}</thead><tbody>${rows}</tbody></table></section>`;
+  };
+  return `<article class="fan-chip-card">
+    <h3>${chip.name} <small>${chip.hwmon}</small></h3>
+    ${chip.device ? `<p class="hint">${chip.device}</p>` : ""}
+    <div class="fan-chip-grid">
+      ${table("Fans", "<tr><th>ID</th><th>RPM</th><th>Min</th></tr>", fanRows)}
+      ${table("PWM", "<tr><th>ID</th><th>Duty</th><th>Mode</th></tr>", pwmRows)}
+      ${table("Temps", "<tr><th>Label</th><th>°C</th></tr>", tempRows)}
+    </div>
+  </article>`;
+}
+
+function renderFansPage(data) {
+  const fans = data.fans || {};
+  const fc = fans.fancontrol || {};
+  const channels = fans.channels || [];
+  const chips = fans.chips || [];
+  const banner = document.getElementById("fans-status-banner");
+  const running = Boolean(fc.running);
+  const configPresent = Boolean(fc.config_present);
+  let bannerClass = "warn";
+  let bannerText = "fancontrol configuration not found on the host";
+  if (configPresent && running) {
+    bannerClass = "ok";
+    bannerText = "fancontrol is running and adjusting PWM channels from /etc/fancontrol";
+  } else if (configPresent && !running) {
+    bannerClass = "bad";
+    bannerText = "fancontrol is not running; fans may be on firmware defaults or a fixed PWM";
+  } else if (!configPresent) {
+    bannerClass = "warn";
+    bannerText = "No /etc/fancontrol on the host — showing raw sensor data only";
+  }
+  banner.className = `fans-status-banner ${bannerClass}`;
+  banner.textContent = bannerText;
+
+  document.getElementById("fans-status-grid").innerHTML = [
+    ["Service", running ? "running" : "stopped"],
+    ["Enabled at boot", fc.enabled ? "yes" : "no"],
+    ["Update interval", fc.interval != null ? `${fc.interval}s` : "—"],
+    ["Config", fc.config_path || "—"],
+    ["Channels", String(channels.length)],
+    ["Hwmon chips", String(chips.length)],
+  ].map(([label, value]) => `<div><small>${label}</small><strong>${value}</strong></div>`).join("");
+
+  const channelsEmpty = document.getElementById("fans-channels-empty");
+  const channelsEl = document.getElementById("fans-channels");
+  const hasChannels = channels.length > 0;
+  channelsEmpty.hidden = hasChannels;
+  channelsEl.hidden = !hasChannels;
+  channelsEl.innerHTML = channels.map((channel) => renderFanChannel(channel)).join("");
+
+  document.getElementById("fans-chips").innerHTML = chips.map((chip) => renderFanChip(chip)).join("") || "No hwmon fan sensors reported";
+}
+
 function renderDrivesPage(payload) {
   const data = payload.data || {};
   const disks = data.disks || [];
@@ -1454,12 +1575,13 @@ function renderDrivesHistory(history) {
 }
 
 function showPage(page) {
-  state.page = page === "cpu" || page === "ram" || page === "network" || page === "drives" ? page : "home";
+  state.page = page === "cpu" || page === "ram" || page === "network" || page === "drives" || page === "fans" ? page : "home";
   els.pageHome.hidden = state.page !== "home";
   els.pageCpu.hidden = state.page !== "cpu";
   els.pageRam.hidden = state.page !== "ram";
   els.pageNetwork.hidden = state.page !== "network";
   els.pageDrives.hidden = state.page !== "drives";
+  els.pageFans.hidden = state.page !== "fans";
   document.querySelectorAll(".sidebar a").forEach((link) => {
     link.classList.toggle("active", link.dataset.page === state.page);
   });
@@ -1478,6 +1600,7 @@ function pageFromHash() {
   if (location.hash === "#ram") return "ram";
   if (location.hash === "#network") return "network";
   if (location.hash === "#drives") return "drives";
+  if (location.hash === "#fans") return "fans";
   return "home";
 }
 
@@ -1499,6 +1622,10 @@ function renderLive(payload) {
   }
   if (state.page === "drives") {
     renderDrivesPage(payload);
+    return;
+  }
+  if (state.page === "fans") {
+    renderFansPage(data);
     return;
   }
   const sparks = payload.sparklines || [];

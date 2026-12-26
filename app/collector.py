@@ -67,6 +67,54 @@ def _read_lines(path: str) -> list[str]:
     return _read_text(path).splitlines()
 
 
+def _parse_fancontrol_map(value: str) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for part in value.split():
+        if "=" not in part:
+            continue
+        key, item = part.split("=", 1)
+        parsed[key.strip()] = item.strip()
+    return parsed
+
+
+def _split_hwmon_ref(ref: str) -> tuple[str, str]:
+    parts = ref.split("/", 1)
+    if len(parts) != 2:
+        return "", ""
+    return parts[0], parts[1]
+
+
+def _hwmon_ref_path(ref: str) -> str:
+    chip, attr = _split_hwmon_ref(ref)
+    if not chip or not attr:
+        return ""
+    return os.path.join(HOST_SYS, "class", "hwmon", chip, attr)
+
+
+def _map_int(mapping: dict[str, str], key: str) -> int | None:
+    raw = mapping.get(key)
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def _pwm_enable_label(value: int | None) -> str:
+    labels = {
+        0: "off",
+        1: "manual",
+        2: "automatic",
+        3: "on/off",
+        4: "smart fan IV",
+        5: "smart fan / firmware",
+    }
+    if value is None:
+        return "—"
+    return labels.get(value, f"mode {value}")
+
+
 def _host_net_path(*parts: str) -> str:
     return os.path.join(HOST_PROC, "1", "net", *parts)
 
@@ -159,6 +207,7 @@ class Collector:
             "net_rx_bps": net_rx,
             "net_tx_bps": net_tx,
             "smart": self._smart_results(),
+            "fans": self._fans(),
         }
 
     def refresh_disk_usage(self) -> list[dict[str, Any]]:
@@ -1417,6 +1466,248 @@ class Collector:
             if names:
                 return names[0]
         return ""
+
+    def _fans(self) -> dict[str, Any]:
+        config = self._read_fancontrol_config()
+        chips = self._hwmon_fan_chips()
+        return {
+            "fancontrol": self._fancontrol_status(config),
+            "chips": chips,
+            "channels": self._fan_control_channels(config, chips),
+        }
+
+    def _fancontrol_status(self, config: dict[str, Any]) -> dict[str, Any]:
+        wanted = os.path.join(
+            HOST_ROOT, "etc", "systemd", "system", "multi-user.target.wants", "fancontrol.service"
+        )
+        running = False
+        try:
+            pid = int(_read_text(os.path.join(HOST_ROOT, "run", "fancontrol.pid")).strip())
+            running = os.path.exists(os.path.join(HOST_PROC, str(pid)))
+        except (OSError, ValueError):
+            pass
+        return {
+            "running": running,
+            "enabled": os.path.islink(wanted),
+            "interval": config.get("interval"),
+            "config_path": config.get("path"),
+            "config_present": bool(config.get("maps")),
+        }
+
+    def _read_fancontrol_config(self) -> dict[str, Any]:
+        path = os.path.join(HOST_ROOT, "etc", "fancontrol")
+        if not os.path.isfile(path):
+            return {}
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError:
+            return {}
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        maps: dict[str, dict[str, str]] = {}
+        interval: int | None = None
+        map_keys = {
+            "DEVPATH",
+            "DEVNAME",
+            "FCTEMPS",
+            "FCFANS",
+            "MINTEMP",
+            "MAXTEMP",
+            "MINSTART",
+            "MINSTOP",
+            "MINPWM",
+            "MAXPWM",
+        }
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+            if key == "INTERVAL":
+                try:
+                    interval = int(value)
+                except ValueError:
+                    pass
+                continue
+            if key in map_keys:
+                maps[key] = _parse_fancontrol_map(value)
+        return {"interval": interval, "maps": maps, "path": path}
+
+    def _hwmon_fan_chips(self) -> list[dict[str, Any]]:
+        chips: list[dict[str, Any]] = []
+        root = os.path.join(HOST_SYS, "class", "hwmon")
+        try:
+            entries = sorted(os.listdir(root))
+        except OSError:
+            return chips
+        for entry in entries:
+            if not entry.startswith("hwmon"):
+                continue
+            base = os.path.join(root, entry)
+            try:
+                name = _read_text(os.path.join(base, "name")).strip()
+            except OSError:
+                name = entry
+            sysfs_names = set(os.listdir(base))
+            fans = self._hwmon_fan_entries(base, sysfs_names, "fan")
+            pwms = self._hwmon_pwm_entries(base, sysfs_names)
+            temps = self._hwmon_temp_entries(base, sysfs_names)
+            if not (fans or pwms or temps):
+                continue
+            device = ""
+            device_path = ""
+            dev_link = os.path.join(base, "device")
+            if os.path.exists(dev_link):
+                device_path = os.path.realpath(dev_link)
+                device = device_path.replace("/sys/devices/", "devices/", 1) if "/sys/devices/" in device_path else ""
+            chips.append(
+                {
+                    "hwmon": entry,
+                    "name": name,
+                    "device": device,
+                    "fans": fans,
+                    "pwms": pwms,
+                    "temps": temps,
+                }
+            )
+        chips.sort(key=lambda item: (0 if item["name"] in {"nct6798", "nct6775"} else 1, item["name"]))
+        return chips
+
+    def _hwmon_fan_entries(self, base: str, sysfs_names: set[str], prefix: str) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for entry in sorted(sysfs_names):
+            if not entry.startswith(f"{prefix}") or not entry.endswith("_input"):
+                continue
+            label = entry[: -len("_input")]
+            rpm = self._read_sysfs_int(os.path.join(base, entry))
+            fan: dict[str, Any] = {"id": label, "rpm": rpm}
+            for suffix in ("_min", "_alarm"):
+                path = os.path.join(base, f"{label}{suffix}")
+                if os.path.exists(path):
+                    fan[suffix[1:]] = self._read_sysfs_int(path)
+            rows.append(fan)
+        return rows
+
+    def _hwmon_pwm_entries(self, base: str, sysfs_names: set[str]) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for entry in sorted(sysfs_names):
+            if not entry.startswith("pwm") or entry.count("_") > 0:
+                continue
+            raw = self._read_sysfs_int(os.path.join(base, entry))
+            enable = None
+            enable_path = os.path.join(base, f"{entry}_enable")
+            if os.path.exists(enable_path):
+                enable = self._read_sysfs_int(enable_path)
+            rows.append(
+                {
+                    "id": entry,
+                    "pwm": raw,
+                    "pwm_pct": None if raw is None else round((raw / 255.0) * 100.0, 1),
+                    "enable": enable,
+                    "enable_label": _pwm_enable_label(enable),
+                }
+            )
+        return rows
+
+    def _hwmon_temp_entries(self, base: str, sysfs_names: set[str]) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for entry in sorted(sysfs_names):
+            if not entry.startswith("temp") or not entry.endswith("_input"):
+                continue
+            label_id = entry[: -len("_input")]
+            raw = self._read_sysfs_int(os.path.join(base, entry))
+            label = label_id
+            label_path = os.path.join(base, f"{label_id}_label")
+            try:
+                label = _read_text(label_path).strip() or label
+            except OSError:
+                pass
+            rows.append({"id": label_id, "label": label, "celsius": None if raw is None else raw / 1000.0})
+        return rows
+
+    def _fan_control_channels(self, config: dict[str, Any], chips: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        maps = config.get("maps") or {}
+        fctemps = maps.get("FCTEMPS") or {}
+        if not fctemps:
+            return []
+        fcfans = maps.get("FCFANS") or {}
+        devname = maps.get("DEVNAME") or {}
+        channels: list[dict[str, Any]] = []
+        for pwm_ref in sorted(fctemps.keys()):
+            temp_ref = fctemps[pwm_ref]
+            fan_ref = fcfans.get(pwm_ref, "")
+            pwm_chip, pwm_attr = _split_hwmon_ref(pwm_ref)
+            pwm_id = pwm_attr
+            temp_chip, _ = _split_hwmon_ref(temp_ref)
+            chip_name = devname.get(temp_chip) or devname.get(pwm_chip) or self._hwmon_name(pwm_chip, chips)
+            temp_label = self._hwmon_temp_label(temp_chip, temp_ref)
+            channel = {
+                "pwm": pwm_ref,
+                "fan": fan_ref,
+                "temp_sensor": temp_ref,
+                "chip": pwm_chip,
+                "chip_name": devname.get(pwm_chip) or self._hwmon_name(pwm_chip, chips),
+                "temp_chip_name": chip_name,
+                "temp_label": temp_label,
+                "fan_rpm": self._read_hwmon_ref_int(fan_ref),
+                "pwm_raw": self._read_hwmon_ref_int(pwm_ref),
+                "pwm_enable": self._read_sysfs_int(
+                    os.path.join(HOST_SYS, "class", "hwmon", pwm_chip, f"{pwm_id}_enable")
+                )
+                if pwm_chip and pwm_id
+                else None,
+                "temp_c": self._read_hwmon_ref_celsius(temp_ref),
+            }
+            if channel["pwm_raw"] is not None:
+                channel["pwm_pct"] = round((channel["pwm_raw"] / 255.0) * 100.0, 1)
+            channel["pwm_enable_label"] = _pwm_enable_label(channel["pwm_enable"])
+            for src, key in (
+                ("mintemp", "MINTEMP"),
+                ("maxtemp", "MAXTEMP"),
+                ("minstart", "MINSTART"),
+                ("minstop", "MINSTOP"),
+                ("minpwm", "MINPWM"),
+                ("maxpwm", "MAXPWM"),
+            ):
+                channel[src] = _map_int(maps.get(key) or {}, pwm_ref)
+            channels.append(channel)
+        return channels
+
+    def _hwmon_name(self, chip: str, chips: list[dict[str, Any]]) -> str:
+        for item in chips:
+            if item.get("hwmon") == chip:
+                return str(item.get("name") or chip)
+        return chip
+
+    def _hwmon_temp_label(self, chip: str, temp_ref: str) -> str:
+        _, attr = _split_hwmon_ref(temp_ref)
+        if not chip or not attr:
+            return temp_ref
+        label_id = attr.removesuffix("_input")
+        label_path = os.path.join(HOST_SYS, "class", "hwmon", chip, f"{label_id}_label")
+        try:
+            label = _read_text(label_path).strip()
+            if label:
+                return label
+        except OSError:
+            pass
+        return label_id
+
+    def _read_hwmon_ref_int(self, ref: str) -> int | None:
+        path = _hwmon_ref_path(ref)
+        return self._read_sysfs_int(path) if path else None
+
+    def _read_hwmon_ref_celsius(self, ref: str) -> float | None:
+        raw = self._read_hwmon_ref_int(ref)
+        return None if raw is None else raw / 1000.0
+
+    def _read_sysfs_int(self, path: str) -> int | None:
+        try:
+            return int(_read_text(path).strip())
+        except (OSError, ValueError):
+            return None
 
     def _disk_io(self, now: float) -> list[dict[str, Any]]:
         disks: list[dict[str, Any]] = []
