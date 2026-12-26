@@ -12,4 +12,5 @@ DATABASE_URL = os.environ.get(
 HISTORY_HOURS = int(os.environ.get("HISTORY_HOURS", "24"))
 SAMPLE_INTERVAL = float(os.environ.get("SAMPLE_INTERVAL", "1"))
 DISK_USAGE_INTERVAL = float(os.environ.get("DISK_USAGE_INTERVAL", "60"))
+SPEEDTEST_PATH = os.environ.get("SPEEDTEST_PATH", "")
 HISTORY_FLUSH_SECONDS = 5

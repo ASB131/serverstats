@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import socket
@@ -9,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from app.config import DOCKER_SOCK, HOST_PROC, HOST_ROOT, HOST_SYS
+from app.config import DOCKER_SOCK, HOST_PROC, HOST_ROOT, HOST_SYS, SPEEDTEST_PATH
 from app.sockstats import tcp_byte_stats
 
 
@@ -83,12 +84,13 @@ class Collector:
         self.prev_cpu_cores: dict[str, tuple[int, int]] = {}
         self.cpu_static: dict[str, Any] | None = None
         self.prev_disk: dict[str, tuple[int, int, float]] = {}
-        self.prev_net: dict[str, tuple[int, int, float]] = {}
+        self.prev_net: dict[str, tuple[int, int, int, int, int, int, float]] = {}
         self.prev_proc: dict[int, tuple[int, float]] = {}
         self.proc_cpu_hist: dict[tuple[int, str], deque[tuple[float, float]]] = {}
         self.prev_container: dict[str, dict[str, float]] = {}
         self.disk_usage: list[dict[str, Any]] = []
         self.prev_vmstat: tuple[dict[str, int], float] | None = None
+        self.speedtest_cache: tuple[float, dict[str, Any]] | None = None
         self.page_size = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
         self.clk_tck = _clk_tck()
         self.ncpu = os.cpu_count() or 1
@@ -149,6 +151,7 @@ class Collector:
             "disk_read_bps": disk_read,
             "disk_write_bps": disk_write,
             "interfaces": interfaces,
+            "network": self._network_details(interfaces),
             "net_rx_bps": net_rx,
             "net_tx_bps": net_tx,
         }
@@ -1496,26 +1499,43 @@ class Collector:
             lines = _read_lines(_host_net_path("dev"))
         except OSError:
             return []
-        current: dict[str, tuple[int, int, float]] = {}
+        current: dict[str, tuple[int, int, int, int, int, int, float]] = {}
+        ipv4 = self._iface_ipv4()
+        ipv6 = self._iface_ipv6()
         for line in lines[2:]:
             if ":" not in line:
                 continue
             name, rest = line.split(":", 1)
             name = name.strip()
             cols = rest.split()
-            if len(cols) < 9:
+            if len(cols) < 16:
                 continue
             rx = int(cols[0])
+            rx_packets = int(cols[1])
+            rx_errs = int(cols[2])
+            rx_drop = int(cols[3])
             tx = int(cols[8])
-            current[name] = (rx, tx, now)
+            tx_packets = int(cols[9])
+            tx_errs = int(cols[10])
+            tx_drop = int(cols[11])
+            current[name] = (rx, tx, rx_packets, tx_packets, rx_errs + tx_errs, rx_drop + tx_drop, now)
             prev = self.prev_net.get(name)
             rx_bps = 0.0
             tx_bps = 0.0
+            rx_pps = 0.0
+            tx_pps = 0.0
+            err_ps = 0.0
+            drop_ps = 0.0
             if prev:
-                dt = now - prev[2]
+                dt = now - prev[6]
                 if dt > 0:
                     rx_bps = max(0.0, (rx - prev[0]) / dt)
                     tx_bps = max(0.0, (tx - prev[1]) / dt)
+                    rx_pps = max(0.0, (rx_packets - prev[2]) / dt)
+                    tx_pps = max(0.0, (tx_packets - prev[3]) / dt)
+                    err_ps = max(0.0, ((rx_errs + tx_errs) - prev[4]) / dt)
+                    drop_ps = max(0.0, ((rx_drop + tx_drop) - prev[5]) / dt)
+            details = self._iface_sysfs(name)
             interfaces.append(
                 {
                     "name": name,
@@ -1523,12 +1543,321 @@ class Collector:
                     "tx_bps": tx_bps,
                     "rx_bytes": rx,
                     "tx_bytes": tx,
+                    "rx_packets": rx_packets,
+                    "tx_packets": tx_packets,
+                    "rx_errs": rx_errs,
+                    "tx_errs": tx_errs,
+                    "rx_drop": rx_drop,
+                    "tx_drop": tx_drop,
+                    "rx_fifo": int(cols[4]),
+                    "tx_fifo": int(cols[12]),
+                    "rx_frame": int(cols[5]),
+                    "collisions": int(cols[13]),
+                    "multicast": int(cols[7]),
+                    "rx_pps": rx_pps,
+                    "tx_pps": tx_pps,
+                    "err_ps": err_ps,
+                    "drop_ps": drop_ps,
                     "physical": _is_physical_iface(name),
+                    "mac": details["mac"],
+                    "mtu": details["mtu"],
+                    "state": details["state"],
+                    "speed_mbps": details["speed_mbps"],
+                    "duplex": details["duplex"],
+                    "carrier": details["carrier"],
+                    "ipv4": ipv4.get(name, []),
+                    "ipv6": ipv6.get(name, []),
                 }
             )
         self.prev_net = current
         interfaces.sort(key=lambda item: (not item["physical"], item["name"]))
         return interfaces
+
+    def _iface_sysfs(self, name: str) -> dict[str, Any]:
+        base = os.path.join(HOST_SYS, "class", "net", name)
+        speed = None
+        raw_speed = self._read_file_text(os.path.join(base, "speed"))
+        try:
+            parsed = int(raw_speed)
+            speed = parsed if parsed > 0 else None
+        except ValueError:
+            speed = None
+        mtu = None
+        try:
+            mtu = int(self._read_file_text(os.path.join(base, "mtu")))
+        except ValueError:
+            mtu = None
+        carrier = self._read_file_text(os.path.join(base, "carrier"))
+        return {
+            "mac": self._read_file_text(os.path.join(base, "address")),
+            "mtu": mtu,
+            "state": self._read_file_text(os.path.join(base, "operstate")) or "unknown",
+            "speed_mbps": speed,
+            "duplex": self._read_file_text(os.path.join(base, "duplex")),
+            "carrier": carrier == "1",
+        }
+
+    def _iface_ipv4(self) -> dict[str, list[str]]:
+        mapping: dict[str, list[str]] = {}
+        routes = self._ipv4_routes()
+        locals_ = self._local_ipv4()
+        for addr in locals_:
+            if addr.startswith("127."):
+                mapping.setdefault("lo", [])
+                if addr not in mapping["lo"]:
+                    mapping["lo"].append(addr)
+                continue
+            matched = ""
+            for route in routes:
+                if route["gateway"] != "0.0.0.0":
+                    continue
+                if _ipv4_in_network(addr, route["destination"], route["mask"]):
+                    matched = route["iface"]
+                    break
+            if matched:
+                mapping.setdefault(matched, [])
+                if addr not in mapping[matched]:
+                    mapping[matched].append(addr)
+        return mapping
+
+    def _iface_ipv6(self) -> dict[str, list[str]]:
+        mapping: dict[str, list[str]] = {}
+        try:
+            lines = _read_lines(_host_net_path("if_inet6"))
+        except OSError:
+            return mapping
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 6:
+                continue
+            raw = parts[0]
+            name = parts[5]
+            try:
+                addr = socket.inet_ntop(socket.AF_INET6, bytes.fromhex(raw))
+            except (ValueError, OSError):
+                continue
+            mapping.setdefault(name, [])
+            if addr not in mapping[name]:
+                mapping[name].append(addr)
+        return mapping
+
+    def _local_ipv4(self) -> list[str]:
+        found: list[str] = []
+        try:
+            lines = _read_lines(_host_net_path("fib_trie"))
+        except OSError:
+            return found
+        pending = ""
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("|-- ") or stripped.startswith("+-- "):
+                token = stripped.split()[1]
+                pending = token.split("/", 1)[0]
+                continue
+            if "/32 host LOCAL" in stripped and pending and pending not in found:
+                found.append(pending)
+        return found
+
+    def _ipv4_routes(self) -> list[dict[str, Any]]:
+        routes: list[dict[str, Any]] = []
+        try:
+            lines = _read_lines(_host_net_path("route"))
+        except OSError:
+            return routes
+        for line in lines[1:]:
+            parts = line.split()
+            if len(parts) < 8:
+                continue
+            routes.append(
+                {
+                    "iface": parts[0],
+                    "destination": _hex_ipv4(parts[1]),
+                    "gateway": _hex_ipv4(parts[2]),
+                    "flags": parts[3],
+                    "metric": int(parts[6]) if parts[6].isdigit() else 0,
+                    "mask": _hex_ipv4(parts[7]),
+                }
+            )
+        return routes
+
+    def _network_details(self, interfaces: list[dict[str, Any]]) -> dict[str, Any]:
+        routes = self._ipv4_routes()
+        default = next((route for route in routes if route["destination"] == "0.0.0.0"), None)
+        physical = [iface for iface in interfaces if iface["physical"]]
+        up = [iface for iface in interfaces if iface.get("state") == "up" or iface.get("carrier")]
+        return {
+            "hostname": self.hostname(),
+            "gateway": (default or {}).get("gateway") or "",
+            "gateway_iface": (default or {}).get("iface") or "",
+            "dns": self._dns_servers(),
+            "routes": routes,
+            "arp": self._arp_table(),
+            "sockstat": self._sockstat(),
+            "snmp": self._snmp_stats(),
+            "local_ipv4": self._local_ipv4(),
+            "interfaces_up": len(up),
+            "physical_up": len([iface for iface in physical if iface.get("carrier") or iface.get("state") == "up"]),
+            "rx_packets": sum(int(iface.get("rx_packets") or 0) for iface in physical),
+            "tx_packets": sum(int(iface.get("tx_packets") or 0) for iface in physical),
+            "rx_errs": sum(int(iface.get("rx_errs") or 0) for iface in physical),
+            "tx_errs": sum(int(iface.get("tx_errs") or 0) for iface in physical),
+            "rx_drop": sum(int(iface.get("rx_drop") or 0) for iface in physical),
+            "tx_drop": sum(int(iface.get("tx_drop") or 0) for iface in physical),
+            "rx_pps": sum(float(iface.get("rx_pps") or 0) for iface in physical),
+            "tx_pps": sum(float(iface.get("tx_pps") or 0) for iface in physical),
+            "err_ps": sum(float(iface.get("err_ps") or 0) for iface in physical),
+            "drop_ps": sum(float(iface.get("drop_ps") or 0) for iface in physical),
+            "speedtest": self._speedtest_results(),
+        }
+
+    def _speedtest_results(self) -> dict[str, Any]:
+        now = time.time()
+        if self.speedtest_cache and now - self.speedtest_cache[0] < 30:
+            return self.speedtest_cache[1]
+        results: list[dict[str, Any]] = []
+        for path in self._speedtest_paths():
+            results = self._read_speedtest_file(path)
+            if results:
+                break
+        results.sort(key=lambda item: item.get("ts") or 0)
+        payload = {
+            "path": next((path for path in self._speedtest_paths() if os.path.exists(path)), ""),
+            "latest": results[-1] if results else None,
+            "history": results[-48:],
+        }
+        self.speedtest_cache = (now, payload)
+        return payload
+
+    def _speedtest_paths(self) -> list[str]:
+        paths = []
+        if SPEEDTEST_PATH:
+            paths.append(SPEEDTEST_PATH)
+            if not SPEEDTEST_PATH.startswith(HOST_ROOT) and SPEEDTEST_PATH.startswith("/"):
+                paths.append(os.path.join(HOST_ROOT, SPEEDTEST_PATH.lstrip("/")))
+        paths.extend(
+            [
+                os.path.join(HOST_ROOT, "var", "lib", "serverstats", "speedtest.jsonl"),
+                os.path.join(HOST_ROOT, "var", "lib", "serverstats", "speedtest.json"),
+            ]
+        )
+        seen: set[str] = set()
+        unique: list[str] = []
+        for path in paths:
+            if path and path not in seen:
+                seen.add(path)
+                unique.append(path)
+        return unique
+
+    def _read_speedtest_file(self, path: str) -> list[dict[str, Any]]:
+        try:
+            raw = _read_text(path).strip()
+        except OSError:
+            return []
+        if not raw:
+            return []
+        rows: list[Any] = []
+        if raw[0] in "[{":
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, list):
+                rows = parsed
+            elif isinstance(parsed, dict):
+                rows = parsed.get("results") if isinstance(parsed.get("results"), list) else [parsed]
+        if not rows:
+            for line in raw.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        results = [_normalize_speedtest(row) for row in rows]
+        return [row for row in results if row]
+
+    def _dns_servers(self) -> list[str]:
+        servers: list[str] = []
+        for path in (
+            os.path.join(HOST_ROOT, "etc", "resolv.conf"),
+            os.path.join(HOST_ROOT, "run", "resolvconf", "resolv.conf"),
+            os.path.join(HOST_ROOT, "run", "systemd", "resolve", "resolv.conf"),
+            os.path.join(HOST_PROC, "1", "root", "run", "resolvconf", "resolv.conf"),
+        ):
+            try:
+                lines = _read_lines(path)
+            except OSError:
+                continue
+            for line in lines:
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] == "nameserver" and parts[1] not in servers:
+                    servers.append(parts[1])
+            if servers:
+                return servers
+        return servers
+
+    def _arp_table(self) -> list[dict[str, str]]:
+        rows: list[dict[str, str]] = []
+        try:
+            lines = _read_lines(_host_net_path("arp"))
+        except OSError:
+            return rows
+        for line in lines[1:]:
+            parts = line.split()
+            if len(parts) < 6:
+                continue
+            rows.append(
+                {
+                    "ip": parts[0],
+                    "mac": parts[3],
+                    "iface": parts[5],
+                    "flags": parts[2],
+                }
+            )
+        return rows
+
+    def _sockstat(self) -> dict[str, int]:
+        stats: dict[str, int] = {}
+        try:
+            lines = _read_lines(_host_net_path("sockstat"))
+        except OSError:
+            return stats
+        for line in lines:
+            if ":" not in line:
+                continue
+            key, rest = line.split(":", 1)
+            parts = rest.split()
+            for index in range(0, len(parts) - 1, 2):
+                try:
+                    stats[f"{key.lower()}_{parts[index]}"] = int(parts[index + 1])
+                except ValueError:
+                    continue
+        return stats
+
+    def _snmp_stats(self) -> dict[str, dict[str, int]]:
+        groups: dict[str, dict[str, int]] = {}
+        try:
+            lines = _read_lines(_host_net_path("snmp"))
+        except OSError:
+            return groups
+        headers: dict[str, list[str]] = {}
+        for line in lines:
+            if ":" not in line:
+                continue
+            name, rest = line.split(":", 1)
+            parts = rest.split()
+            if name not in headers:
+                headers[name] = parts
+                continue
+            values: dict[str, int] = {}
+            for key, raw in zip(headers[name], parts):
+                try:
+                    values[key] = int(raw)
+                except ValueError:
+                    continue
+            groups[name.lower()] = values
+        return groups
 
     def _mounts(self) -> list[dict[str, str]]:
         mounts: list[dict[str, str]] = []
@@ -1801,6 +2130,99 @@ def _is_partition(name: str) -> bool:
     if name[:-1].startswith(("sd", "hd", "vd", "xvd")) and name[-1].isdigit():
         return True
     return False
+
+
+def _normalize_speedtest(row: Any) -> dict[str, Any] | None:
+    if not isinstance(row, dict):
+        return None
+    download = row.get("download")
+    upload = row.get("upload")
+    ping = row.get("ping")
+    download_bps = _speedtest_bandwidth(download if isinstance(download, dict) else {"bandwidth": download or row.get("download_bps")})
+    upload_bps = _speedtest_bandwidth(upload if isinstance(upload, dict) else {"bandwidth": upload or row.get("upload_bps")})
+    if download_bps is None and upload_bps is None:
+        return None
+    latency = None
+    jitter = None
+    if isinstance(ping, dict):
+        latency = ping.get("latency")
+        jitter = ping.get("jitter")
+    elif ping is not None:
+        latency = ping
+    latency = row.get("ping_ms", latency)
+    jitter = row.get("jitter_ms", jitter)
+    server = row.get("server") if isinstance(row.get("server"), dict) else {}
+    ts = _speedtest_ts(row.get("timestamp") or row.get("ts"))
+    return {
+        "ts": ts,
+        "download_bps": download_bps,
+        "upload_bps": upload_bps,
+        "download_mbps": (download_bps * 8 / 1_000_000) if download_bps is not None else None,
+        "upload_mbps": (upload_bps * 8 / 1_000_000) if upload_bps is not None else None,
+        "ping_ms": float(latency) if latency is not None else None,
+        "jitter_ms": float(jitter) if jitter is not None else None,
+        "isp": row.get("isp") or "",
+        "server": server.get("name") or row.get("server_name") or "",
+        "location": ", ".join(part for part in [server.get("location"), server.get("country")] if part),
+        "url": ((row.get("result") or {}) if isinstance(row.get("result"), dict) else {}).get("url") or row.get("url") or "",
+    }
+
+
+def _speedtest_bandwidth(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, dict):
+        if value.get("bandwidth") is not None or value.get("bytes_per_second") is not None:
+            raw = value.get("bandwidth", value.get("bytes_per_second"))
+            try:
+                return float(raw)
+            except (TypeError, ValueError):
+                return None
+        if value.get("mbps") is not None:
+            try:
+                return float(value["mbps"]) * 1_000_000 / 8
+            except (TypeError, ValueError):
+                return None
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number > 10_000:
+        return number
+    return number * 1_000_000 / 8
+
+
+def _speedtest_ts(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).replace("Z", "+00:00")
+    try:
+        from datetime import datetime
+
+        return datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        return None
+
+
+def _hex_ipv4(value: str) -> str:
+    try:
+        raw = int(value, 16)
+        return socket.inet_ntoa(raw.to_bytes(4, "little"))
+    except (ValueError, OSError):
+        return value
+
+
+def _ipv4_in_network(addr: str, network: str, mask: str) -> bool:
+    try:
+        addr_n = int.from_bytes(socket.inet_aton(addr), "big")
+        net_n = int.from_bytes(socket.inet_aton(network), "big")
+        mask_n = int.from_bytes(socket.inet_aton(mask), "big")
+        return (addr_n & mask_n) == (net_n & mask_n)
+    except OSError:
+        return False
 
 
 def _is_physical_iface(name: str) -> bool:

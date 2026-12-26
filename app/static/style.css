@@ -215,7 +215,7 @@ tr.child-row td:first-child { padding-left: 28px; }
   isolation: isolate;
 }
 .table-wrap thead th { top: 0; }
-#conn-summary, #proc-summary { margin-bottom: 12px; }
+#conn-summary, #proc-summary, #net-conn-summary { margin-bottom: 12px; }
 #temps-chart { height: 220px; margin-top: 4px; }
 #cpu-page-hist, #cpu-page-hist-freq, #cpu-page-hist-temp, .cpu-wide-chart { height: 180px; }
 #cpu-live-temp { height: 180px; margin-top: 4px; }

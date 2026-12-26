@@ -14,6 +14,7 @@
         <a href="#home" data-page="home">Home</a>
         <a href="#cpu" data-page="cpu">CPU</a>
         <a href="#ram" data-page="ram">RAM</a>
+        <a href="#network" data-page="network">Network</a>
       </nav>
     </aside>
     <main>
@@ -566,6 +567,245 @@
               <tbody id="ram-containers"></tbody>
             </table>
           </div>
+        </section>
+      </div>
+
+      <div id="page-network" hidden>
+        <section class="cpu-overall" id="net-overview">
+          <div>
+            <small>Download</small>
+            <strong id="net-page-down">—</strong>
+            <span class="sub" id="net-page-down-sub">packets —</span>
+          </div>
+          <div>
+            <small>Upload</small>
+            <strong id="net-page-up">—</strong>
+            <span class="sub" id="net-page-up-sub">packets —</span>
+          </div>
+          <div>
+            <small>Connections</small>
+            <strong id="net-page-conns">—</strong>
+            <span class="sub" id="net-page-conns-sub">listening —</span>
+          </div>
+          <div>
+            <small>Interfaces</small>
+            <strong id="net-page-ifaces">—</strong>
+            <span class="sub" id="net-page-ifaces-sub">up —</span>
+          </div>
+        </section>
+        <p class="cpu-model" id="net-page-summary">—</p>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Traffic</h2>
+              <p class="hint">Download and upload over the last 5 minutes</p>
+            </div>
+          </div>
+          <div class="legend">
+            <span><i class="swatch down"></i>Download</span>
+            <span><i class="swatch up"></i>Upload</span>
+          </div>
+          <canvas id="net-live-traffic" class="cpu-wide-chart" height="180"></canvas>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Packets</h2>
+              <p class="hint">Packets, errors, and drops over the last 5 minutes</p>
+            </div>
+          </div>
+          <div class="legend">
+            <span><i class="swatch down"></i>In</span>
+            <span><i class="swatch up"></i>Out</span>
+            <span><i class="swatch write"></i>Errors</span>
+            <span><i class="swatch read"></i>Drops</span>
+          </div>
+          <canvas id="net-live-packets" class="cpu-wide-chart" height="180"></canvas>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>24 hour history</h2>
+              <p class="hint">Stored in PostgreSQL, last 24 hours</p>
+            </div>
+          </div>
+          <div class="legend">
+            <span><i class="swatch down"></i>Download</span>
+            <span><i class="swatch up"></i>Upload</span>
+          </div>
+          <canvas id="net-page-hist" class="cpu-wide-chart" height="180"></canvas>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Speedtest</h2>
+              <p class="hint">Latest Ookla result and recent hourly runs</p>
+            </div>
+          </div>
+          <div id="speedtest-empty" class="chips">No speedtest results yet</div>
+          <div id="speedtest-now" hidden>
+            <section class="cpu-overall">
+              <div>
+                <small>Download</small>
+                <strong id="speedtest-down">—</strong>
+                <span class="sub" id="speedtest-down-sub">last run —</span>
+              </div>
+              <div>
+                <small>Upload</small>
+                <strong id="speedtest-up">—</strong>
+                <span class="sub" id="speedtest-server">server —</span>
+              </div>
+              <div>
+                <small>Ping</small>
+                <strong id="speedtest-ping">—</strong>
+                <span class="sub" id="speedtest-jitter">jitter —</span>
+              </div>
+              <div>
+                <small>ISP</small>
+                <strong id="speedtest-isp">—</strong>
+                <span class="sub" id="speedtest-location">—</span>
+              </div>
+            </section>
+            <div class="legend">
+              <span><i class="swatch down"></i>Download</span>
+              <span><i class="swatch up"></i>Upload</span>
+            </div>
+            <canvas id="speedtest-chart" class="cpu-wide-chart" height="180"></canvas>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>When</th><th>Download</th><th>Upload</th><th>Ping</th><th>Server</th></tr>
+                </thead>
+                <tbody id="speedtest-rows"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Interfaces</h2>
+              <p class="hint">Live rates, addresses, link state, errors, and 24 hour totals</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Interface</th><th>State</th><th>Addresses</th><th>MAC</th>
+                  <th>Speed</th><th>MTU</th><th>Download</th><th>Upload</th>
+                  <th>24h down</th><th>24h up</th><th>Errors</th><th>Drops</th>
+                </tr>
+              </thead>
+              <tbody id="net-ifaces"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="split">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Routes</h2>
+                <p class="hint">IPv4 routing table</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Interface</th><th>Destination</th><th>Gateway</th><th>Mask</th><th>Metric</th></tr>
+                </thead>
+                <tbody id="net-routes"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>ARP</h2>
+                <p class="hint">Recently seen neighbours</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>IP</th><th>MAC</th><th>Interface</th></tr>
+                </thead>
+                <tbody id="net-arp"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section class="split">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Protocol stats</h2>
+                <p class="hint">TCP, UDP, IP, and socket counters</p>
+              </div>
+            </div>
+            <div id="net-stats" class="info-grid"></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Listening ports</h2>
+                <p class="hint">Local listeners and the owning process</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Proto</th><th>Address</th><th>Port</th><th>Process</th></tr>
+                </thead>
+                <tbody id="net-listen"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Live connections</h2>
+              <p class="hint">Direction, local IP, remote peer, and in/out traffic</p>
+            </div>
+            <input id="net-conn-filter" type="search" placeholder="Filter connections" />
+          </div>
+          <div id="net-conn-summary" class="chips"></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Direction</th><th>Proto</th><th>Local IP</th><th>Port</th>
+                  <th>Remote IP</th><th>Remote port</th><th>State</th>
+                  <th>In</th><th>Out</th><th>Process</th><th>User</th>
+                </tr>
+              </thead>
+              <tbody id="net-conns"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Containers</h2>
+              <p class="hint">Docker network in and out</p>
+            </div>
+          </div>
+          <table class="compact-table">
+            <thead>
+              <tr><th>Name</th><th>State</th><th>In</th><th>Out</th><th>Total in</th><th>Total out</th></tr>
+            </thead>
+            <tbody id="net-containers"></tbody>
+          </table>
         </section>
       </div>
     </main>

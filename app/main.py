@@ -20,6 +20,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 LIVE_HISTORY = 120
 CPU_LIVE_HISTORY = 300
 RAM_LIVE_HISTORY = 300
+NET_LIVE_HISTORY = 300
 
 
 class Hub:
@@ -57,6 +58,7 @@ latest: dict[str, Any] = {}
 live_points: deque[dict[str, Any]] = deque(maxlen=LIVE_HISTORY)
 cpu_live_points: deque[dict[str, Any]] = deque(maxlen=CPU_LIVE_HISTORY)
 ram_live_points: deque[dict[str, Any]] = deque(maxlen=RAM_LIVE_HISTORY)
+net_live_points: deque[dict[str, Any]] = deque(maxlen=NET_LIVE_HISTORY)
 pending_samples: list[dict[str, Any]] = []
 pending_lock = asyncio.Lock()
 
@@ -130,6 +132,18 @@ async def sampler_loop() -> None:
                 "pressure_full": (pressure.get("full") or {}).get("avg10"),
             }
         )
+        network = system.get("network") or {}
+        net_live_points.append(
+            {
+                "ts": system["ts"],
+                "net_rx_bps": system["net_rx_bps"],
+                "net_tx_bps": system["net_tx_bps"],
+                "rx_pps": network.get("rx_pps"),
+                "tx_pps": network.get("tx_pps"),
+                "err_ps": network.get("err_ps"),
+                "drop_ps": network.get("drop_ps"),
+            }
+        )
         cpu_live_points.append(
             {
                 "ts": system["ts"],
@@ -193,6 +207,7 @@ async def sampler_loop() -> None:
                     "sparklines": list(live_points),
                     "cpu_sparklines": list(cpu_live_points),
                     "ram_sparklines": list(ram_live_points),
+                    "net_sparklines": list(net_live_points),
                 }
             )
 
@@ -263,6 +278,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     "sparklines": list(live_points),
                     "cpu_sparklines": list(cpu_live_points),
                     "ram_sparklines": list(ram_live_points),
+                    "net_sparklines": list(net_live_points),
                 }
             )
         while True:

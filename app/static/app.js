@@ -1,6 +1,7 @@
 const state = {
   procFilter: "",
   connFilter: "",
+  netConnFilter: "",
   procSort: { key: "cpu_pct", dir: "desc" },
   ifaceSort: { key: "rx_bps", dir: "desc" },
   driveTotals: {},
@@ -51,6 +52,7 @@ const els = {
   pageHome: document.getElementById("page-home"),
   pageCpu: document.getElementById("page-cpu"),
   pageRam: document.getElementById("page-ram"),
+  pageNetwork: document.getElementById("page-network"),
 };
 
 document.getElementById("proc-filter").addEventListener("input", (event) => {
@@ -59,6 +61,10 @@ document.getElementById("proc-filter").addEventListener("input", (event) => {
 });
 document.getElementById("conn-filter").addEventListener("input", (event) => {
   state.connFilter = event.target.value.toLowerCase();
+  if (state.lastLive) renderLive(state.lastLive);
+});
+document.getElementById("net-conn-filter").addEventListener("input", (event) => {
+  state.netConnFilter = event.target.value.toLowerCase();
   if (state.lastLive) renderLive(state.lastLive);
 });
 els.containers.addEventListener("click", (event) => {
@@ -965,11 +971,229 @@ function renderRamHistory(history) {
   });
 }
 
+function netLivePoints() {
+  return (state.lastLive && state.lastLive.net_sparklines) || [];
+}
+
+function connectionRows(connections, filter) {
+  return (connections || []).filter((row) => {
+    const hay = `${row.direction} ${row.proto} ${row.local_ip} ${row.local_port} ${row.remote_ip} ${row.remote_port} ${row.state} ${row.process} ${row.user}`.toLowerCase();
+    return !filter || hay.includes(filter);
+  }).slice(0, 300).map((row) => (
+    `<tr>
+      <td class="dir-${row.direction}">${row.direction}</td>
+      <td>${row.proto}</td>
+      <td>${row.local_ip || "—"}</td>
+      <td>${row.local_port ?? "—"}</td>
+      <td>${row.remote_ip || "—"}</td>
+      <td>${row.remote_port ?? "—"}</td>
+      <td>${row.state}</td>
+      <td>${fmtTraffic(row.rx_bytes)}</td>
+      <td>${fmtTraffic(row.tx_bytes)}</td>
+      <td>${row.process || "—"}${row.pid ? ` (${row.pid})` : ""}</td>
+      <td>${row.user || "—"}</td>
+    </tr>`
+  )).join("") || `<tr><td colspan="11">No connections</td></tr>`;
+}
+
+function renderNetworkPage(data) {
+  const net = data.network || {};
+  const connections = data.connections || [];
+  const interfaces = data.interfaces || [];
+  const inbound = connections.filter((row) => row.direction === "inbound").length;
+  const outbound = connections.filter((row) => row.direction === "outbound").length;
+  const listen = connections.filter((row) => row.direction === "listen").length;
+  document.getElementById("net-page-down").textContent = fmtRate(data.net_rx_bps || 0);
+  document.getElementById("net-page-down-sub").textContent = `${Number(net.rx_pps || 0).toFixed(0)} pkt/s`;
+  document.getElementById("net-page-up").textContent = fmtRate(data.net_tx_bps || 0);
+  document.getElementById("net-page-up-sub").textContent = `${Number(net.tx_pps || 0).toFixed(0)} pkt/s`;
+  document.getElementById("net-page-conns").textContent = String(connections.length);
+  document.getElementById("net-page-conns-sub").textContent = `${inbound} in · ${outbound} out · ${listen} listen`;
+  document.getElementById("net-page-ifaces").textContent = String(interfaces.filter((iface) => iface.name !== "lo").length);
+  document.getElementById("net-page-ifaces-sub").textContent = `${net.interfaces_up || 0} up · ${net.physical_up || 0} physical up`;
+  document.getElementById("net-page-summary").textContent = [
+    net.hostname || data.hostname || "",
+    (net.local_ipv4 || []).filter((ip) => !ip.startsWith("127.")).join(", "),
+    net.gateway ? `gateway ${net.gateway}${net.gateway_iface ? ` via ${net.gateway_iface}` : ""}` : "",
+    (net.dns || []).length ? `DNS ${(net.dns || []).join(", ")}` : "",
+  ].filter(Boolean).join(" · ") || "—";
+
+  renderSpeedtest(net.speedtest || {});
+
+  document.getElementById("net-ifaces").innerHTML = interfaces.map((iface) => {
+    const total = state.ifaceTotals[iface.name] || {};
+    const addrs = [...(iface.ipv4 || []), ...(iface.ipv6 || [])].join("<br>") || "—";
+    const speed = iface.speed_mbps ? `${iface.speed_mbps} Mb/s${iface.duplex && iface.duplex !== "unknown" ? ` ${iface.duplex}` : ""}` : "—";
+    return `<tr>
+      <td>${iface.name}${iface.physical ? "" : " <span class='sub'>virtual</span>"}</td>
+      <td>${iface.state || "—"}</td>
+      <td>${addrs}</td>
+      <td>${iface.mac || "—"}</td>
+      <td>${speed}</td>
+      <td>${iface.mtu ?? "—"}</td>
+      <td>${fmtRate(iface.rx_bps)}</td>
+      <td>${fmtRate(iface.tx_bps)}</td>
+      <td>${fmtBytes(total.rx_bytes || 0)}</td>
+      <td>${fmtBytes(total.tx_bytes || 0)}</td>
+      <td>${(iface.rx_errs || 0) + (iface.tx_errs || 0)}</td>
+      <td>${(iface.rx_drop || 0) + (iface.tx_drop || 0)}</td>
+    </tr>`;
+  }).join("") || `<tr><td colspan="12">No interfaces reported</td></tr>`;
+
+  document.getElementById("net-routes").innerHTML = (net.routes || []).map((route) => (
+    `<tr><td>${route.iface}</td><td>${route.destination}</td><td>${route.gateway}</td><td>${route.mask}</td><td>${route.metric}</td></tr>`
+  )).join("") || `<tr><td colspan="5">No routes reported</td></tr>`;
+
+  document.getElementById("net-arp").innerHTML = (net.arp || []).map((row) => (
+    `<tr><td>${row.ip}</td><td>${row.mac}</td><td>${row.iface}</td></tr>`
+  )).join("") || `<tr><td colspan="3">No ARP entries</td></tr>`;
+
+  const tcp = (net.snmp || {}).tcp || {};
+  const udp = (net.snmp || {}).udp || {};
+  const ip = (net.snmp || {}).ip || {};
+  const sock = net.sockstat || {};
+  document.getElementById("net-stats").innerHTML = [
+    ["TCP established", tcp.CurrEstab ?? "—"],
+    ["TCP active opens", tcp.ActiveOpens ?? "—"],
+    ["TCP passive opens", tcp.PassiveOpens ?? "—"],
+    ["TCP retransmits", tcp.RetransSegs ?? "—"],
+    ["TCP in errors", tcp.InErrs ?? "—"],
+    ["TCP resets out", tcp.OutRsts ?? "—"],
+    ["UDP in", udp.InDatagrams ?? "—"],
+    ["UDP out", udp.OutDatagrams ?? "—"],
+    ["UDP errors", udp.InErrors ?? "—"],
+    ["UDP no port", udp.NoPorts ?? "—"],
+    ["IP receives", ip.InReceives ?? "—"],
+    ["IP delivers", ip.InDelivers ?? "—"],
+    ["IP discards", ip.InDiscards ?? "—"],
+    ["IP header errors", ip.InHdrErrors ?? "—"],
+    ["Sockets used", sock.sockets_used ?? "—"],
+    ["TCP in use", sock.tcp_inuse ?? "—"],
+    ["TCP time wait", sock.tcp_tw ?? "—"],
+    ["UDP in use", sock.udp_inuse ?? "—"],
+    ["Interface errors", (net.rx_errs || 0) + (net.tx_errs || 0)],
+    ["Interface drops", (net.rx_drop || 0) + (net.tx_drop || 0)],
+  ].map(([label, value]) => `<div><small>${label}</small><strong>${value}</strong></div>`).join("");
+
+  const listeners = connections.filter((row) => row.direction === "listen" || row.state === "LISTEN");
+  document.getElementById("net-listen").innerHTML = listeners.map((row) => (
+    `<tr><td>${row.proto}</td><td>${row.local_ip || "—"}</td><td>${row.local_port ?? "—"}</td><td>${row.process || "—"}${row.pid ? ` (${row.pid})` : ""}</td></tr>`
+  )).join("") || `<tr><td colspan="4">No listening ports</td></tr>`;
+
+  document.getElementById("net-conn-summary").innerHTML = `
+    <span class="chip">Inbound ${inbound}</span>
+    <span class="chip">Outbound ${outbound}</span>
+    <span class="chip">Listening ${listen}</span>
+    <span class="chip">Total ${connections.length}</span>
+  `;
+  document.getElementById("net-conns").innerHTML = connectionRows(connections, state.netConnFilter);
+
+  const containers = [...(data.containers || [])].sort((a, b) => (
+    (Number(b.net_rx_bps || 0) + Number(b.net_tx_bps || 0)) - (Number(a.net_rx_bps || 0) + Number(a.net_tx_bps || 0))
+  ));
+  document.getElementById("net-containers").innerHTML = containers.map((row) => (
+    `<tr>
+      <td>${row.name}</td>
+      <td>${row.state}</td>
+      <td>${fmtRate(row.net_rx_bps || 0)}</td>
+      <td>${fmtRate(row.net_tx_bps || 0)}</td>
+      <td>${fmtBytes(row.net_rx || 0)}</td>
+      <td>${fmtBytes(row.net_tx || 0)}</td>
+    </tr>`
+  )).join("") || `<tr><td colspan="6">No containers reported</td></tr>`;
+
+  renderNetworkLiveCharts();
+  if (state.lastHistory) renderNetworkHistory(state.lastHistory);
+}
+
+function fmtMbps(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  return `${Number(value).toFixed(1)} Mbps`;
+}
+
+function renderSpeedtest(speedtest) {
+  const empty = document.getElementById("speedtest-empty");
+  const now = document.getElementById("speedtest-now");
+  const latest = speedtest.latest;
+  const history = speedtest.history || [];
+  if (!latest) {
+    empty.hidden = false;
+    now.hidden = true;
+    empty.textContent = "No speedtest results yet";
+    return;
+  }
+  empty.hidden = true;
+  now.hidden = false;
+  document.getElementById("speedtest-down").textContent = fmtMbps(latest.download_mbps);
+  document.getElementById("speedtest-up").textContent = fmtMbps(latest.upload_mbps);
+  document.getElementById("speedtest-ping").textContent = latest.ping_ms == null ? "—" : `${Number(latest.ping_ms).toFixed(1)} ms`;
+  document.getElementById("speedtest-jitter").textContent = latest.jitter_ms == null ? "jitter —" : `jitter ${Number(latest.jitter_ms).toFixed(1)} ms`;
+  document.getElementById("speedtest-down-sub").textContent = latest.ts ? `last run ${fmtTime(latest.ts, true)}` : "last run —";
+  document.getElementById("speedtest-server").textContent = latest.server || "server —";
+  document.getElementById("speedtest-isp").textContent = latest.isp || "—";
+  document.getElementById("speedtest-location").textContent = latest.location || "—";
+  drawChart(document.getElementById("speedtest-chart"), {
+    timestamps: history.map((row) => row.ts),
+    fill: false,
+    yFormat: (value) => `${Math.round(value)}`,
+    series: [
+      { label: "Download", values: history.map((row) => row.download_mbps), color: COLORS.down },
+      { label: "Upload", values: history.map((row) => row.upload_mbps), color: COLORS.up },
+    ],
+  });
+  document.getElementById("speedtest-rows").innerHTML = [...history].reverse().map((row) => (
+    `<tr>
+      <td>${row.ts ? fmtTime(row.ts, true) : "—"}</td>
+      <td>${fmtMbps(row.download_mbps)}</td>
+      <td>${fmtMbps(row.upload_mbps)}</td>
+      <td>${row.ping_ms == null ? "—" : `${Number(row.ping_ms).toFixed(1)} ms`}</td>
+      <td>${row.server || "—"}</td>
+    </tr>`
+  )).join("");
+}
+
+function renderNetworkLiveCharts() {
+  const sparks = netLivePoints();
+  const timestamps = sparks.map((point) => point.ts);
+  drawChart(document.getElementById("net-live-traffic"), {
+    timestamps,
+    yFormat: fmtRate,
+    series: [
+      { label: "Download", values: sparks.map((point) => point.net_rx_bps), color: COLORS.down },
+      { label: "Upload", values: sparks.map((point) => point.net_tx_bps), color: COLORS.up },
+    ],
+  });
+  drawChart(document.getElementById("net-live-packets"), {
+    timestamps,
+    fill: false,
+    yFormat: (value) => `${Number(value).toFixed(0)}/s`,
+    series: [
+      { label: "In", values: sparks.map((point) => point.rx_pps), color: COLORS.down },
+      { label: "Out", values: sparks.map((point) => point.tx_pps), color: COLORS.up },
+      { label: "Errors", values: sparks.map((point) => point.err_ps), color: COLORS.write },
+      { label: "Drops", values: sparks.map((point) => point.drop_ps), color: COLORS.read },
+    ],
+  });
+}
+
+function renderNetworkHistory(history) {
+  const system = history.system || [];
+  drawChart(document.getElementById("net-page-hist"), {
+    timestamps: system.map((p) => p.ts),
+    yFormat: fmtRate,
+    series: [
+      { label: "Download", values: system.map((p) => p.net_rx_bps), color: COLORS.down },
+      { label: "Upload", values: system.map((p) => p.net_tx_bps), color: COLORS.up },
+    ],
+  });
+}
+
 function showPage(page) {
-  state.page = page === "cpu" || page === "ram" ? page : "home";
+  state.page = page === "cpu" || page === "ram" || page === "network" ? page : "home";
   els.pageHome.hidden = state.page !== "home";
   els.pageCpu.hidden = state.page !== "cpu";
   els.pageRam.hidden = state.page !== "ram";
+  els.pageNetwork.hidden = state.page !== "network";
   document.querySelectorAll(".sidebar a").forEach((link) => {
     link.classList.toggle("active", link.dataset.page === state.page);
   });
@@ -977,6 +1201,7 @@ function showPage(page) {
   if (state.lastHistory) {
     if (state.page === "cpu") renderCpuHistory(state.lastHistory);
     else if (state.page === "ram") renderRamHistory(state.lastHistory);
+    else if (state.page === "network") renderNetworkHistory(state.lastHistory);
     else loadHistory();
   }
 }
@@ -984,6 +1209,7 @@ function showPage(page) {
 function pageFromHash() {
   if (location.hash === "#cpu") return "cpu";
   if (location.hash === "#ram") return "ram";
+  if (location.hash === "#network") return "network";
   return "home";
 }
 
@@ -997,6 +1223,10 @@ function renderLive(payload) {
   }
   if (state.page === "ram") {
     renderRamPage(data);
+    return;
+  }
+  if (state.page === "network") {
+    renderNetworkPage(data);
     return;
   }
   const sparks = payload.sparklines || [];
@@ -1230,6 +1460,7 @@ async function loadHistory() {
     });
     if (state.page === "cpu") renderCpuHistory(history);
     if (state.page === "ram") renderRamHistory(history);
+    if (state.page === "network") renderNetworkHistory(history);
   } catch (_err) {
     // History will fill in after the first samples land in PostgreSQL.
   }
