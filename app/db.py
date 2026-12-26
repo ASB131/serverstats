@@ -6,7 +6,7 @@ from typing import Any
 import psycopg
 from psycopg.rows import dict_row
 
-from app.config import DATABASE_URL, HISTORY_HOURS
+from app.config import DATABASE_URL, HISTORY_HOURS, SPEEDTEST_HISTORY_HOURS
 
 
 SCHEMA = """
@@ -57,6 +57,20 @@ CREATE TABLE IF NOT EXISTS cpu_core_metrics (
     temp_c REAL,
     core_id INTEGER,
     PRIMARY KEY (ts, cpu)
+);
+
+CREATE TABLE IF NOT EXISTS speedtest_results (
+    ts TIMESTAMPTZ PRIMARY KEY,
+    download_bps REAL,
+    upload_bps REAL,
+    download_mbps REAL,
+    upload_mbps REAL,
+    ping_ms REAL,
+    jitter_ms REAL,
+    isp TEXT,
+    server TEXT,
+    location TEXT,
+    url TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_disk_metrics_ts ON disk_metrics (ts);
@@ -249,7 +263,54 @@ def prune_history() -> None:
             "DELETE FROM cpu_core_metrics WHERE ts < NOW() - (%s * INTERVAL '1 hour')",
             (HISTORY_HOURS,),
         )
+        conn.execute(
+            "DELETE FROM speedtest_results WHERE ts < NOW() - (%s * INTERVAL '1 hour')",
+            (SPEEDTEST_HISTORY_HOURS,),
+        )
         conn.commit()
+
+
+def insert_speedtest_results(results: list[dict[str, Any]]) -> None:
+    rows = [row for row in results if row.get("ts") is not None]
+    if not rows:
+        return
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.executemany(
+                """
+                INSERT INTO speedtest_results (
+                    ts, download_bps, upload_bps, download_mbps, upload_mbps,
+                    ping_ms, jitter_ms, isp, server, location, url
+                ) VALUES (
+                    to_timestamp(%(ts)s), %(download_bps)s, %(upload_bps)s,
+                    %(download_mbps)s, %(upload_mbps)s, %(ping_ms)s, %(jitter_ms)s,
+                    %(isp)s, %(server)s, %(location)s, %(url)s
+                )
+                ON CONFLICT (ts) DO NOTHING
+                """,
+                rows,
+            )
+        conn.commit()
+
+
+def fetch_speedtest_results(limit: int = 48) -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT EXTRACT(EPOCH FROM ts) AS ts, download_bps, upload_bps,
+                   download_mbps, upload_mbps, ping_ms, jitter_ms,
+                   isp, server, location, url
+            FROM speedtest_results
+            WHERE ts >= NOW() - (%s * INTERVAL '1 hour')
+            ORDER BY ts DESC
+            LIMIT %s
+            """,
+            (SPEEDTEST_HISTORY_HOURS, limit),
+        ).fetchall()
+    history = [dict(row) for row in reversed(rows)]
+    for row in history:
+        row["ts"] = float(row["ts"]) if row.get("ts") is not None else None
+    return history
 
 
 def fetch_history(max_points: int = 720) -> dict[str, Any]:

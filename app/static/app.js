@@ -1020,25 +1020,35 @@ function renderNetworkPage(data) {
 
   renderSpeedtest(net.speedtest || {});
 
-  document.getElementById("net-ifaces").innerHTML = interfaces.map((iface) => {
+  const visibleIfaces = interfaces.filter((iface) => iface.name !== "lo" && !iface.name.startsWith("veth"));
+  document.getElementById("net-ifaces").innerHTML = visibleIfaces.map((iface) => {
     const total = state.ifaceTotals[iface.name] || {};
-    const addrs = [...(iface.ipv4 || []), ...(iface.ipv6 || [])].join("<br>") || "—";
-    const speed = iface.speed_mbps ? `${iface.speed_mbps} Mb/s${iface.duplex && iface.duplex !== "unknown" ? ` ${iface.duplex}` : ""}` : "—";
-    return `<tr>
-      <td>${iface.name}${iface.physical ? "" : " <span class='sub'>virtual</span>"}</td>
-      <td>${iface.state || "—"}</td>
-      <td>${addrs}</td>
-      <td>${iface.mac || "—"}</td>
-      <td>${speed}</td>
-      <td>${iface.mtu ?? "—"}</td>
-      <td>${fmtRate(iface.rx_bps)}</td>
-      <td>${fmtRate(iface.tx_bps)}</td>
-      <td>${fmtBytes(total.rx_bytes || 0)}</td>
-      <td>${fmtBytes(total.tx_bytes || 0)}</td>
-      <td>${(iface.rx_errs || 0) + (iface.tx_errs || 0)}</td>
-      <td>${(iface.rx_drop || 0) + (iface.tx_drop || 0)}</td>
-    </tr>`;
-  }).join("") || `<tr><td colspan="12">No interfaces reported</td></tr>`;
+    const address = (iface.ipv4 || [])[0] || (iface.ipv6 || []).find((ip) => !String(ip).startsWith("fe80:")) || "";
+    const speed = Number(iface.speed_mbps) || 0;
+    const usedMbps = (Math.max(Number(iface.rx_bps) || 0, Number(iface.tx_bps) || 0) * 8) / 1_000_000;
+    const pct = speed ? Math.max(0, Math.min(100, (usedMbps / speed) * 100)) : 0;
+    const tone = pct >= 90 ? "bad" : pct >= 75 ? "warn" : "";
+    const errors = (iface.rx_errs || 0) + (iface.tx_errs || 0);
+    const drops = (iface.rx_drop || 0) + (iface.tx_drop || 0);
+    const meta = [
+      address,
+      iface.state || "",
+      speed ? `${speed} Mb/s` : "",
+      errors ? `${errors} errors` : "",
+      drops ? `${drops} drops` : "",
+    ].filter(Boolean).join(" · ");
+    return `<div class="fs-row">
+      <div class="fs-name">
+        <strong>${iface.name}${iface.physical ? "" : " <span class='sub'>virtual</span>"}</strong>
+        <small>${meta || "No address"}</small>
+        ${speed ? `<div class="progress ${tone}"><span style="width:${pct}%"></span></div>` : ""}
+      </div>
+      <div class="fs-stats">
+        ${fmtRate(iface.rx_bps)} down · ${fmtRate(iface.tx_bps)} up
+        <small>${speed ? `${pct.toFixed(1)}% of ${speed} Mb/s · ` : ""}${fmtBytes(total.rx_bytes || 0)} / ${fmtBytes(total.tx_bytes || 0)} in 24h</small>
+      </div>
+    </div>`;
+  }).join("") || "No interfaces reported";
 
   document.getElementById("net-routes").innerHTML = (net.routes || []).map((route) => (
     `<tr><td>${route.iface}</td><td>${route.destination}</td><td>${route.gateway}</td><td>${route.mask}</td><td>${route.metric}</td></tr>`

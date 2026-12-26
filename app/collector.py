@@ -1724,6 +1724,7 @@ class Collector:
             "path": next((path for path in self._speedtest_paths() if os.path.exists(path)), ""),
             "latest": results[-1] if results else None,
             "history": results[-48:],
+            "results": results,
         }
         self.speedtest_cache = (now, payload)
         return payload
@@ -1736,6 +1737,8 @@ class Collector:
                 paths.append(os.path.join(HOST_ROOT, SPEEDTEST_PATH.lstrip("/")))
         paths.extend(
             [
+                os.path.join(HOST_ROOT, "mnt", "ssd1_system", "Other", "Speed-test", "speedtest.jsonl"),
+                os.path.join(HOST_ROOT, "mnt", "ssd1_system", "Other", "Speed-test", "speedtest.json"),
                 os.path.join(HOST_ROOT, "var", "lib", "serverstats", "speedtest.jsonl"),
                 os.path.join(HOST_ROOT, "var", "lib", "serverstats", "speedtest.json"),
             ]

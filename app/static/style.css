@@ -324,6 +324,7 @@ th.sortable.sorted.asc::after { content: " ↑"; }
   align-items: center;
 }
 .fs-name strong { display: block; }
+.fs-name strong .sub { font-weight: 500; }
 .progress {
   height: 8px;
   background: #eef1f6;

@@ -643,7 +643,7 @@
           <div class="panel-head">
             <div>
               <h2>Speedtest</h2>
-              <p class="hint">Latest Ookla result and recent hourly runs</p>
+              <p class="hint">Stored in PostgreSQL. New results are read from /mnt/ssd1_system/Other/Speed-test</p>
             </div>
           </div>
           <div id="speedtest-empty" class="chips">No speedtest results yet</div>
@@ -690,21 +690,10 @@
           <div class="panel-head">
             <div>
               <h2>Interfaces</h2>
-              <p class="hint">Live rates, addresses, link state, errors, and 24 hour totals</p>
+              <p class="hint">Live link use against each interface speed, plus 24 hour totals</p>
             </div>
           </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Interface</th><th>State</th><th>Addresses</th><th>MAC</th>
-                  <th>Speed</th><th>MTU</th><th>Download</th><th>Upload</th>
-                  <th>24h down</th><th>24h up</th><th>Errors</th><th>Drops</th>
-                </tr>
-              </thead>
-              <tbody id="net-ifaces"></tbody>
-            </table>
-          </div>
+          <div id="net-ifaces" class="fs-list"></div>
         </section>
 
         <section class="split">

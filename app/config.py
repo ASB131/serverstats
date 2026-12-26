@@ -10,7 +10,11 @@ DATABASE_URL = os.environ.get(
     "postgresql://dashboard:dashboard@postgres:5432/dashboard",
 )
 HISTORY_HOURS = int(os.environ.get("HISTORY_HOURS", "24"))
+SPEEDTEST_HISTORY_HOURS = int(os.environ.get("SPEEDTEST_HISTORY_HOURS", "168"))
 SAMPLE_INTERVAL = float(os.environ.get("SAMPLE_INTERVAL", "1"))
 DISK_USAGE_INTERVAL = float(os.environ.get("DISK_USAGE_INTERVAL", "60"))
-SPEEDTEST_PATH = os.environ.get("SPEEDTEST_PATH", "")
+SPEEDTEST_PATH = os.environ.get(
+    "SPEEDTEST_PATH",
+    "/mnt/ssd1_system/Other/Speed-test/speedtest.jsonl",
+)
 HISTORY_FLUSH_SECONDS = 5

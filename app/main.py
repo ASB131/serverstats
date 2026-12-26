@@ -84,6 +84,8 @@ async def sampler_loop() -> None:
             await asyncio.to_thread(collector.refresh_disk_usage)
             last_usage = started
 
+        await sync_speedtest(system)
+
         snapshot = {
             **system,
             "disk_usage": collector.disk_usage,
@@ -220,6 +222,21 @@ async def sampler_loop() -> None:
 
         elapsed = time.time() - started
         await asyncio.sleep(max(0.05, SAMPLE_INTERVAL - elapsed))
+
+
+async def sync_speedtest(system: dict[str, Any]) -> None:
+    network = system.get("network") or {}
+    file_payload = network.get("speedtest") or {}
+    file_results = file_payload.get("results") or file_payload.get("history") or []
+    if file_results:
+        await asyncio.to_thread(db.insert_speedtest_results, file_results)
+    history = await asyncio.to_thread(db.fetch_speedtest_results)
+    network["speedtest"] = {
+        "path": file_payload.get("path") or "",
+        "latest": history[-1] if history else file_payload.get("latest"),
+        "history": history,
+    }
+    system["network"] = network
 
 
 async def flush_history() -> None:
