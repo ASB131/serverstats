@@ -440,6 +440,31 @@
         <section class="panel">
           <div class="panel-head">
             <div>
+              <h2>Memory pressure</h2>
+              <p class="hint">How often tasks stalled waiting for memory over the last 5 minutes</p>
+            </div>
+          </div>
+          <div id="ram-pressure-empty" class="chips">No memory pressure data reported</div>
+          <div class="legend" id="ram-pressure-legend" hidden>
+            <span><i class="swatch mem"></i>Some</span>
+            <span><i class="swatch write"></i>Full</span>
+          </div>
+          <canvas id="ram-live-pressure" class="cpu-wide-chart" height="180" hidden></canvas>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Major faults</h2>
+              <p class="hint">Faults that had to read from disk or swap over the last 5 minutes</p>
+            </div>
+          </div>
+          <canvas id="ram-live-faults" class="cpu-wide-chart" height="180"></canvas>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
               <h2>24 hour history</h2>
               <p class="hint">Stored in PostgreSQL, last 24 hours</p>
             </div>
@@ -458,30 +483,23 @@
               <div class="legend">
                 <span><i class="swatch read"></i>Page in</span>
                 <span><i class="swatch write"></i>Page out</span>
+                <span><i class="swatch down"></i>Swap in</span>
+                <span><i class="swatch up"></i>Swap out</span>
               </div>
               <canvas id="ram-page-hist-paging" class="cpu-wide-chart" height="180"></canvas>
             </div>
-          </div>
-        </section>
-
-        <section class="split">
-          <div class="panel">
-            <div class="panel-head">
-              <div>
-                <h2>Breakdown</h2>
-                <p class="hint">Live values from /proc/meminfo</p>
+            <div>
+              <h3>Memory pressure</h3>
+              <div class="legend">
+                <span><i class="swatch mem"></i>Some</span>
+                <span><i class="swatch write"></i>Full</span>
               </div>
+              <canvas id="ram-page-hist-pressure" class="cpu-wide-chart" height="180"></canvas>
             </div>
-            <div id="ram-breakdown" class="info-grid"></div>
-          </div>
-          <div class="panel">
-            <div class="panel-head">
-              <div>
-                <h2>Activity</h2>
-                <p class="hint">Paging, reclaim, pressure, and commit</p>
-              </div>
+            <div>
+              <h3>Major faults</h3>
+              <canvas id="ram-page-hist-faults" class="cpu-wide-chart" height="180"></canvas>
             </div>
-            <div id="ram-activity" class="info-grid"></div>
           </div>
         </section>
 
@@ -512,83 +530,9 @@
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>Slot</th><th>Size</th><th>Type</th><th>Speed</th><th>Manufacturer</th><th>Part</th><th>Serial</th></tr>
+                <tr><th>Slot</th><th>Size</th><th>Type</th><th>Speed</th><th>Manufacturer</th><th>Part</th></tr>
               </thead>
               <tbody id="ram-dimms"></tbody>
-            </table>
-          </div>
-        </section>
-
-        <section class="split">
-          <div class="panel">
-            <div class="panel-head">
-              <div>
-                <h2>NUMA</h2>
-                <p class="hint">Memory on each node</p>
-              </div>
-            </div>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr><th>Node</th><th>CPUs</th><th>Used</th><th>Free</th><th>Total</th></tr>
-                </thead>
-                <tbody id="ram-numa"></tbody>
-              </table>
-            </div>
-          </div>
-          <div class="panel">
-            <div class="panel-head">
-              <div>
-                <h2>Hugepages</h2>
-                <p class="hint">Reserved pools, transparent hugepages, and KSM</p>
-              </div>
-            </div>
-            <div id="ram-hugepages" class="info-grid"></div>
-          </div>
-        </section>
-
-        <section class="split">
-          <div class="panel">
-            <div class="panel-head">
-              <div>
-                <h2>Zones</h2>
-                <p class="hint">Free and managed pages in each memory zone</p>
-              </div>
-            </div>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr><th>Zone</th><th>Free</th><th>Managed</th><th>Present</th></tr>
-                </thead>
-                <tbody id="ram-zones"></tbody>
-              </table>
-            </div>
-          </div>
-          <div class="panel">
-            <div class="panel-head">
-              <div>
-                <h2>Kernel settings</h2>
-                <p class="hint">Read-only VM tunables</p>
-              </div>
-            </div>
-            <div id="ram-tunables" class="info-grid"></div>
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head">
-            <div>
-              <h2>Physical map</h2>
-              <p class="hint">Firmware memory ranges and hotplug blocks</p>
-            </div>
-          </div>
-          <div id="ram-map-summary" class="chips"></div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr><th>Type</th><th>Start</th><th>End</th><th>Size</th></tr>
-              </thead>
-              <tbody id="ram-map"></tbody>
             </table>
           </div>
         </section>

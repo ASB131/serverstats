@@ -78,6 +78,9 @@ ALTER TABLE system_metrics ADD COLUMN IF NOT EXISTS page_in_bps REAL;
 ALTER TABLE system_metrics ADD COLUMN IF NOT EXISTS page_out_bps REAL;
 ALTER TABLE system_metrics ADD COLUMN IF NOT EXISTS swap_in_bps REAL;
 ALTER TABLE system_metrics ADD COLUMN IF NOT EXISTS swap_out_bps REAL;
+ALTER TABLE system_metrics ADD COLUMN IF NOT EXISTS maj_faults_ps REAL;
+ALTER TABLE system_metrics ADD COLUMN IF NOT EXISTS pressure_some REAL;
+ALTER TABLE system_metrics ADD COLUMN IF NOT EXISTS pressure_full REAL;
 """
 
 
@@ -117,13 +120,14 @@ def insert_samples(samples: list[dict[str, Any]]) -> None:
                     ts, cpu_pct, mem_used, mem_total, swap_used, swap_total, load1,
                     net_rx_bps, net_tx_bps, disk_read_bps, disk_write_bps, cpu_freq_mhz,
                     mem_available, mem_cached, mem_buffers, page_in_bps, page_out_bps,
-                    swap_in_bps, swap_out_bps
+                    swap_in_bps, swap_out_bps, maj_faults_ps, pressure_some, pressure_full
                 ) VALUES (
                     to_timestamp(%(ts)s), %(cpu_pct)s, %(mem_used)s, %(mem_total)s,
                     %(swap_used)s, %(swap_total)s, %(load1)s, %(net_rx_bps)s,
                     %(net_tx_bps)s, %(disk_read_bps)s, %(disk_write_bps)s, %(cpu_freq_mhz)s,
                     %(mem_available)s, %(mem_cached)s, %(mem_buffers)s, %(page_in_bps)s,
-                    %(page_out_bps)s, %(swap_in_bps)s, %(swap_out_bps)s
+                    %(page_out_bps)s, %(swap_in_bps)s, %(swap_out_bps)s, %(maj_faults_ps)s,
+                    %(pressure_some)s, %(pressure_full)s
                 )
                 ON CONFLICT (ts) DO NOTHING
                 """,
@@ -255,6 +259,7 @@ def fetch_history(max_points: int = 720) -> dict[str, Any]:
             SELECT EXTRACT(EPOCH FROM ts) AS ts, cpu_pct, mem_used, mem_total,
                    swap_used, swap_total, mem_available, mem_cached, mem_buffers,
                    page_in_bps, page_out_bps, swap_in_bps, swap_out_bps,
+                   maj_faults_ps, pressure_some, pressure_full,
                    net_rx_bps, net_tx_bps, disk_read_bps, disk_write_bps, load1,
                    cpu_freq_mhz
             FROM system_metrics

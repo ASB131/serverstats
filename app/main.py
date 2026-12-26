@@ -95,6 +95,7 @@ async def sampler_loop() -> None:
         cpu = system.get("cpu") or {}
         memory = system.get("memory") or {}
         paging = memory.get("paging") or {}
+        pressure = memory.get("pressure") or {}
         live_points.append(
             {
                 "ts": system["ts"],
@@ -125,6 +126,8 @@ async def sampler_loop() -> None:
                 "swap_out_bps": paging.get("swap_out_bps"),
                 "faults_ps": paging.get("faults_ps"),
                 "maj_faults_ps": paging.get("maj_faults_ps"),
+                "pressure_some": (pressure.get("some") or {}).get("avg10"),
+                "pressure_full": (pressure.get("full") or {}).get("avg10"),
             }
         )
         cpu_live_points.append(
@@ -162,6 +165,9 @@ async def sampler_loop() -> None:
                     "page_out_bps": paging.get("page_out_bps"),
                     "swap_in_bps": paging.get("swap_in_bps"),
                     "swap_out_bps": paging.get("swap_out_bps"),
+                    "maj_faults_ps": paging.get("maj_faults_ps"),
+                    "pressure_some": (pressure.get("some") or {}).get("avg10"),
+                    "pressure_full": (pressure.get("full") or {}).get("avg10"),
                     "load1": system["load1"],
                     "net_rx_bps": system["net_rx_bps"],
                     "net_tx_bps": system["net_tx_bps"],
