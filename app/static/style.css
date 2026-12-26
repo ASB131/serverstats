@@ -204,7 +204,6 @@ tr.child-row td:first-child { padding-left: 28px; }
 #cpu-live-temp { height: 180px; margin-top: 4px; }
 .cpu-history { display: grid; gap: 16px; }
 .cpu-history h3 { margin-bottom: 6px; color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
-.cpu-history .legend, .panel > .legend { margin-bottom: 8px; }
 .cpu-overall {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

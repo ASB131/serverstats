@@ -681,223 +681,89 @@ function renderCpuPage(data) {
   if (state.lastHistory) renderCpuHistory(state.lastHistory);
 }
 
-function coreColor(index) {
-  const hue = Math.round((index * 47) % 360);
-  return `hsl(${hue} 62% 42%)`;
-}
-
 function cpuLivePoints() {
   return (state.lastLive && state.lastLive.cpu_sparklines) || [];
-}
-
-function logicalCpuIds(points, fallback) {
-  const ids = new Set();
-  (fallback || []).forEach((core) => ids.add(core.id));
-  points.forEach((point) => (point.cores || []).forEach((core) => ids.add(core.id)));
-  return [...ids].sort((a, b) => Number(String(a).replace("cpu", "")) - Number(String(b).replace("cpu", "")));
-}
-
-function physicalCoreIds(points, fallback) {
-  const ids = new Set();
-  const add = (core) => {
-    if (core && core.core_id != null) ids.add(Number(core.core_id));
-  };
-  (fallback || []).forEach(add);
-  points.forEach((point) => (point.cores || []).forEach(add));
-  return [...ids].sort((a, b) => a - b);
-}
-
-function coreValueAt(point, cpuId, key) {
-  const match = (point.cores || []).find((core) => core.id === cpuId);
-  return match ? match[key] : null;
-}
-
-function physicalTempAt(point, coreId) {
-  const match = (point.cores || []).find((core) => Number(core.core_id) === Number(coreId) && core.temp_c != null);
-  return match ? match.temp_c : null;
-}
-
-function renderLegend(id, series) {
-  const legend = document.getElementById(id);
-  if (!legend) return;
-  legend.hidden = !series.length;
-  legend.innerHTML = series.map((item) => (
-    `<span><i class="swatch" style="background:${item.color}"></i>${item.label}</span>`
-  )).join("");
-}
-
-function usageSeries(points, ids) {
-  return [
-    { label: "Overall", values: points.map((point) => point.cpu_pct), color: "#1d2433", width: 2.5 },
-    ...ids.map((id, index) => ({
-      label: id,
-      values: points.map((point) => coreValueAt(point, id, "usage_pct")),
-      color: coreColor(index),
-      width: 1.4,
-    })),
-  ];
-}
-
-function freqSeries(points, ids) {
-  return [
-    { label: "Overall", values: points.map((point) => point.cpu_freq_mhz), color: "#1d2433", width: 2.5 },
-    ...ids.map((id, index) => ({
-      label: id,
-      values: points.map((point) => coreValueAt(point, id, "freq_mhz")),
-      color: coreColor(index),
-      width: 1.4,
-    })),
-  ];
-}
-
-function tempSeries(points, coreIds) {
-  return [
-    { label: "Overall", values: points.map((point) => point.cpu_temp), color: "#1d2433", width: 2.5 },
-    ...coreIds.map((coreId, index) => ({
-      label: `Core ${coreId}`,
-      values: points.map((point) => physicalTempAt(point, coreId)),
-      color: coreColor(index),
-      width: 1.4,
-    })),
-  ];
 }
 
 function renderCpuLiveCharts(data) {
   const sparks = cpuLivePoints();
   const timestamps = sparks.map((point) => point.ts);
-  const ids = logicalCpuIds(sparks, (data.cpu || {}).cores);
-  const usage = usageSeries(sparks, ids);
-  renderLegend("cpu-live-usage-legend", usage);
   drawChart(document.getElementById("cpu-live-usage"), {
     max: 100,
     timestamps,
-    fill: false,
     yFormat: (value) => `${Math.round(value)}%`,
-    series: usage,
+    series: [{ label: "CPU", values: sparks.map((point) => point.cpu_pct), color: COLORS.cpu }],
   });
   const freqMax = Math.max(
     Number((data.cpu || {}).max_mhz) || 0,
-    ...sparks.flatMap((point) => [Number(point.cpu_freq_mhz) || 0, ...((point.cores || []).map((core) => Number(core.freq_mhz) || 0))])
+    ...sparks.map((point) => Number(point.cpu_freq_mhz) || 0)
   );
-  const freq = freqSeries(sparks, ids);
-  renderLegend("cpu-live-freq-legend", freq);
   drawChart(document.getElementById("cpu-live-freq"), {
     max: freqMax || undefined,
     timestamps,
     fill: false,
     yFormat: (value) => `${Math.round(value)}`,
-    series: freq,
+    series: [{ label: "MHz", values: sparks.map((point) => point.cpu_freq_mhz), color: COLORS.read }],
   });
 }
 
 function renderCpuTempChart(data) {
   const empty = document.getElementById("cpu-temps-empty");
-  const legend = document.getElementById("cpu-temps-legend");
   const canvas = document.getElementById("cpu-live-temp");
   const sparks = cpuLivePoints();
-  const hasTemp = sparks.some((point) => point.cpu_temp != null || (point.cores || []).some((core) => core.temp_c != null));
+  const values = sparks.map((point) => point.cpu_temp ?? cpuPackageTemp(data.temps));
+  const hasTemp = values.some((value) => value != null);
   if (!hasTemp) {
     empty.hidden = false;
-    legend.hidden = true;
     canvas.hidden = true;
     empty.textContent = "No CPU sensors reported";
     return;
   }
   empty.hidden = true;
   canvas.hidden = false;
-  const series = tempSeries(sparks, physicalCoreIds(sparks, (data.cpu || {}).cores));
-  renderLegend("cpu-temps-legend", series);
   drawChart(canvas, {
     timestamps: sparks.map((point) => point.ts),
     fill: false,
     yFormat: (value) => `${Number(value).toFixed(1)}°C`,
-    series,
+    series: [{ label: "CPU", values, color: tempColor(0) }],
   });
-}
-
-function historyCorePoints(history) {
-  const grouped = history.cores || {};
-  const ids = Object.keys(grouped).sort((a, b) => Number(a.replace("cpu", "")) - Number(b.replace("cpu", "")));
-  const timestamps = (history.system || []).map((point) => point.ts);
-  return timestamps.map((ts) => ({
-    ts,
-    cores: ids.map((id) => {
-      const row = nearestTemp(
-        (grouped[id] || []).map((item) => ({ ts: item.ts, celsius: 1, ...item })),
-        ts
-      );
-      return row ? { id, core_id: row.core_id, usage_pct: row.usage_pct, freq_mhz: row.freq_mhz, temp_c: row.temp_c } : { id };
-    }),
-  }));
 }
 
 function renderCpuHistory(history) {
   const system = history.system || [];
-  const corePoints = historyCorePoints(history);
-  const ids = logicalCpuIds(corePoints, []);
-  const usage = [
-    { label: "Overall", values: system.map((point) => point.cpu_pct), color: "#1d2433", width: 2.5 },
-    ...ids.map((id, index) => ({
-      label: id,
-      values: corePoints.map((point) => coreValueAt(point, id, "usage_pct")),
-      color: coreColor(index),
-      width: 1.4,
-    })),
-  ];
-  renderLegend("cpu-page-hist-legend", usage);
   drawChart(document.getElementById("cpu-page-hist"), {
     max: 100,
     timestamps: system.map((p) => p.ts),
-    fill: false,
     yFormat: (value) => `${Math.round(value)}%`,
-    series: usage,
+    series: [{ label: "CPU", values: system.map((p) => p.cpu_pct), color: COLORS.cpu }],
   });
   const freqMax = Math.max(
     0,
     ...system.map((p) => Number(p.cpu_freq_mhz) || 0),
-    ...corePoints.flatMap((point) => (point.cores || []).map((core) => Number(core.freq_mhz) || 0)),
     Number((state.lastLive && state.lastLive.data && state.lastLive.data.cpu && state.lastLive.data.cpu.max_mhz) || 0)
   );
-  const freq = [
-    { label: "Overall", values: system.map((point) => point.cpu_freq_mhz), color: "#1d2433", width: 2.5 },
-    ...ids.map((id, index) => ({
-      label: id,
-      values: corePoints.map((point) => coreValueAt(point, id, "freq_mhz")),
-      color: coreColor(index),
-      width: 1.4,
-    })),
-  ];
-  renderLegend("cpu-page-hist-freq-legend", freq);
   drawChart(document.getElementById("cpu-page-hist-freq"), {
     max: freqMax || undefined,
     timestamps: system.map((p) => p.ts),
     fill: false,
     yFormat: (value) => `${Math.round(value)}`,
-    series: freq,
+    series: [{ label: "MHz", values: system.map((p) => p.cpu_freq_mhz), color: COLORS.read }],
   });
-  const tempPoints = system.map((point, index) => ({
-    ts: point.ts,
-    cpu_temp: (() => {
-      const temps = history.temps || {};
-      const map = {};
-      Object.keys(temps).forEach((label) => {
-        if (tempKind(label) !== "cpu") return;
-        const row = nearestTemp(temps[label], point.ts);
-        if (row) map[label] = row.celsius;
-      });
-      return cpuTempFromMap(map);
-    })(),
-    cores: (corePoints[index] && corePoints[index].cores) || [],
-  }));
-  const coreIds = physicalCoreIds(tempPoints, []);
-  const temp = tempSeries(tempPoints, coreIds);
-  const hasTemp = temp.some((item) => (item.values || []).some((value) => value != null));
-  renderLegend("cpu-page-hist-temp-legend", hasTemp ? temp : []);
+  const temps = history.temps || {};
+  const tempValues = system.map((point) => {
+    const map = {};
+    Object.keys(temps).forEach((label) => {
+      if (tempKind(label) !== "cpu") return;
+      const row = nearestTemp(temps[label], point.ts);
+      if (row) map[label] = row.celsius;
+    });
+    return cpuTempFromMap(map);
+  });
   drawChart(document.getElementById("cpu-page-hist-temp"), {
     timestamps: system.map((p) => p.ts),
     fill: false,
     yFormat: (value) => `${Number(value).toFixed(1)}°C`,
-    series: hasTemp ? temp : [],
+    series: [{ label: "CPU", values: tempValues, color: tempColor(0) }],
   });
 }
 
