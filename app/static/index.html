@@ -959,6 +959,23 @@
     </main>
   </div>
 
+  <div id="fan-settings-modal" class="modal" hidden>
+    <div class="modal-backdrop" data-action="fan-modal-close"></div>
+    <div class="modal-panel" role="dialog" aria-labelledby="fan-modal-title" aria-modal="true">
+      <header class="modal-head">
+        <h2 id="fan-modal-title">Fan channel</h2>
+        <button type="button" class="modal-close" data-action="fan-modal-close" aria-label="Close">×</button>
+      </header>
+      <p id="fan-modal-subtitle" class="hint"></p>
+      <p class="fan-modal-note">Sets PWM to 100% in manual mode to identify the fan. fancontrol may override this on its next cycle.</p>
+      <div class="modal-actions">
+        <button type="button" class="btn primary" id="fan-modal-test">Test at 100%</button>
+        <button type="button" class="btn" data-action="fan-modal-close">Close</button>
+      </div>
+      <p id="fan-modal-status" class="fan-modal-status" hidden></p>
+    </div>
+  </div>
+
   <div id="chart-tooltip" class="chart-tooltip" hidden></div>
   <script src="/static/app.js"></script>
 </body>

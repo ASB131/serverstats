@@ -7,7 +7,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -317,6 +318,29 @@ async def snapshot() -> dict[str, Any]:
 @app.get("/api/history")
 async def history() -> dict[str, Any]:
     return await asyncio.to_thread(db.fetch_history)
+
+
+class FanPwmRequest(BaseModel):
+    pwm: str = Field(..., min_length=3, max_length=64)
+    duty: int | None = Field(default=None, ge=0, le=100)
+    duty_raw: int | None = Field(default=None, ge=0, le=255)
+    enable: int | None = Field(default=None, ge=0, le=255)
+
+
+@app.post("/api/fans/pwm")
+async def fan_pwm(body: FanPwmRequest) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(
+            collector.set_fan_pwm,
+            body.pwm,
+            duty_pct=body.duty,
+            duty_raw=body.duty_raw,
+            enable=body.enable,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @app.websocket("/ws")

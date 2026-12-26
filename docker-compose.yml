@@ -44,7 +44,7 @@ services:
       DISK_USAGE_INTERVAL: "60"
     volumes:
       - /proc:/host/proc:ro
-      - /sys:/host/sys:ro
+      - /sys:/host/sys:rw
       - /:/rootfs:ro
       # Host /run is a separate mount; bind it so systemd unit state is visible under /rootfs/run.
       - /run:/rootfs/run:ro

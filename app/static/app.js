@@ -1422,11 +1422,119 @@ function applyFanChannelData(card, channel) {
   card.querySelector('[data-field="temperature"]').textContent = temp;
 }
 
+const fanModalState = {
+  channel: null,
+  snapshot: null,
+};
+
+async function postFanPwm(body) {
+  const response = await fetch("/api/fans/pwm", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const detail = payload.detail;
+    throw new Error(typeof detail === "string" ? detail : response.statusText || "Request failed");
+  }
+  return payload;
+}
+
+function setFanModalStatus(message, tone) {
+  const el = document.getElementById("fan-modal-status");
+  if (!message) {
+    el.hidden = true;
+    el.textContent = "";
+    el.className = "fan-modal-status";
+    return;
+  }
+  el.hidden = false;
+  el.textContent = message;
+  el.className = `fan-modal-status ${tone || ""}`;
+}
+
+function fanChannelTitle(channel) {
+  const parts = [];
+  if (channel.pwm_number != null) parts.push(`PWM ${channel.pwm_number}`);
+  if (channel.fan_number != null) parts.push(`Fan ${channel.fan_number}`);
+  if (channel.chip_name) parts.push(channel.chip_name);
+  return parts.join(" · ") || channel.pwm || "Fan channel";
+}
+
+function openFanSettingsModal(channel) {
+  fanModalState.channel = channel;
+  fanModalState.snapshot = {
+    pwm: channel.pwm,
+    pwm_raw: channel.pwm_raw,
+    pwm_enable: channel.pwm_enable,
+  };
+  document.getElementById("fan-modal-title").textContent = fanChannelTitle(channel);
+  document.getElementById("fan-modal-subtitle").textContent = fanTempSensorLabel(channel);
+  setFanModalStatus("", "");
+  document.getElementById("fan-settings-modal").hidden = false;
+}
+
+async function closeFanSettingsModal() {
+  const snap = fanModalState.snapshot;
+  document.getElementById("fan-settings-modal").hidden = true;
+  fanModalState.channel = null;
+  fanModalState.snapshot = null;
+  if (!snap || !snap.pwm) return;
+  try {
+    const body = { pwm: snap.pwm };
+    if (snap.pwm_raw != null) body.duty_raw = snap.pwm_raw;
+    if (snap.pwm_enable != null) body.enable = snap.pwm_enable;
+    await postFanPwm(body);
+  } catch (_err) {
+    /* fancontrol may already have restored */
+  }
+}
+
+async function runFanTestFull() {
+  const channel = fanModalState.channel;
+  if (!channel || !channel.pwm) return;
+  const testBtn = document.getElementById("fan-modal-test");
+  testBtn.disabled = true;
+  setFanModalStatus("Setting fan to 100%…", "");
+  try {
+    await postFanPwm({ pwm: channel.pwm, duty: 100 });
+    setFanModalStatus("PWM set to 100%. Watch which fan speeds up.", "ok");
+  } catch (err) {
+    setFanModalStatus(err.message || "Could not set PWM", "bad");
+  } finally {
+    testBtn.disabled = false;
+  }
+}
+
+function initFanSettingsModal() {
+  document.getElementById("fan-modal-test")?.addEventListener("click", () => {
+    runFanTestFull();
+  });
+  document.getElementById("fans-channels")?.addEventListener("click", (event) => {
+    const settings = event.target.closest("[data-action=fan-settings]");
+    if (!settings) return;
+    const card = settings.closest("[data-fan-channel]");
+    if (!card) return;
+    const key = card.dataset.fanChannel;
+    const channels = state.lastLive?.data?.fans?.channels || [];
+    const channel = channels.find((row) => fanChannelKey(row) === key);
+    if (channel) openFanSettingsModal(channel);
+  });
+  document.querySelectorAll("[data-action=fan-modal-close]").forEach((el) => {
+    el.addEventListener("click", () => {
+      closeFanSettingsModal();
+    });
+  });
+}
+
 function buildFanChannelElement(channel) {
   const article = document.createElement("article");
   article.className = "fan-channel-card";
   article.dataset.fanChannel = fanChannelKey(channel);
-  article.innerHTML = `<div class="fan-channel-layout">
+  article.innerHTML = `<div class="fan-channel-head">
+    <button type="button" class="fan-settings-btn" data-action="fan-settings">Settings</button>
+  </div><div class="fan-channel-layout">
     <div class="fan-channel-spin stopped" aria-hidden="true" data-rpm="0">
       <img class="fan-blades-img" src="${FAN_ICON_SRC}" width="96" height="96" alt="" />
     </div>
@@ -2107,6 +2215,7 @@ function connect() {
   });
 }
 
+initFanSettingsModal();
 connect();
 loadHistory();
 setInterval(loadHistory, 30000);

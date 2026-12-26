@@ -86,6 +86,7 @@ PINNED_SYSTEMD_UNITS = frozenset(
 )
 
 _CRON_ENV_LINE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_PWM_REF = re.compile(r"^hwmon\d+/pwm\d+$", re.IGNORECASE)
 
 _CRON_DOW_NAMES = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 
@@ -1875,6 +1876,46 @@ class Collector:
             return int(_read_text(path).strip())
         except (OSError, ValueError):
             return None
+
+    def _write_sysfs_int(self, path: str, value: int) -> None:
+        with open(path, "w", encoding="ascii") as handle:
+            handle.write(str(int(value)))
+
+    def set_fan_pwm(
+        self,
+        pwm_ref: str,
+        *,
+        duty_pct: int | None = None,
+        duty_raw: int | None = None,
+        enable: int | None = None,
+    ) -> dict[str, Any]:
+        pwm_ref = (pwm_ref or "").strip()
+        if not _PWM_REF.match(pwm_ref):
+            raise ValueError("invalid pwm reference")
+        chip, attr = _split_hwmon_ref(pwm_ref)
+        if not chip or not attr.lower().startswith("pwm"):
+            raise ValueError("invalid pwm reference")
+        base = os.path.join(HOST_SYS, "class", "hwmon", chip)
+        pwm_path = os.path.join(base, attr)
+        enable_path = os.path.join(base, f"{attr}_enable")
+        if not os.path.exists(pwm_path):
+            raise ValueError("pwm control not found on host")
+        if duty_raw is None:
+            if duty_pct is None:
+                raise ValueError("duty or duty_raw required")
+            duty_raw = int(round((int(duty_pct) / 100.0) * 255))
+        duty_raw = max(0, min(255, int(duty_raw)))
+        if enable is not None:
+            self._write_sysfs_int(enable_path, enable)
+        elif os.path.exists(enable_path):
+            self._write_sysfs_int(enable_path, 1)
+        self._write_sysfs_int(pwm_path, duty_raw)
+        return {
+            "pwm": pwm_ref,
+            "duty_raw": duty_raw,
+            "duty_pct": round((duty_raw / 255.0) * 100.0, 1),
+            "enable": self._read_sysfs_int(enable_path) if os.path.exists(enable_path) else enable,
+        }
 
     def _disk_io(self, now: float) -> list[dict[str, Any]]:
         disks: list[dict[str, Any]] = []
