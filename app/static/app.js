@@ -1235,20 +1235,109 @@ function driveTemp(disk, temps) {
   return match ? match.celsius : null;
 }
 
-function renderDriveFilesystems(filesystems) {
-  if (!filesystems.length) return "";
-  return `<div class="drive-filesystems fs-list">${filesystems.map((fs) => {
+function fmtDateTime(ts) {
+  if (!ts) return "—";
+  const date = new Date(ts * 1000);
+  return date.toLocaleString();
+}
+
+function smartOutcome(result) {
+  if (!result) return "—";
+  if (result.passed === true) return "passed";
+  if (result.passed === false) return "failed";
+  return result.status || "—";
+}
+
+function smartSerial(disk) {
+  const smart = disk.smart || {};
+  const row = smart.latest || smart.short || smart.long;
+  const serial = row && row.serial ? String(row.serial).trim() : "";
+  return serial || "";
+}
+
+function renderDriveKvTable(rows) {
+  return `<table class="drive-kv">
+    <tbody>${rows.map(([label, value]) => `<tr><th scope="row">${label}</th><td>${value}</td></tr>`).join("")}</tbody>
+  </table>`;
+}
+
+function renderDriveKvColumn(title, rows) {
+  return `<section class="drive-col">
+    <small class="drive-col-title">${title}</small>
+    ${renderDriveKvTable(rows)}
+  </section>`;
+}
+
+function renderDriveInfoColumn(disk, temp, serial, partsLine, filesystems) {
+  const rows = [
+    ["Model", disk.model || "—"],
+    ["Vendor", disk.vendor || "—"],
+    ["Firmware", disk.firmware || "—"],
+    ["Type", disk.kind || "—"],
+    ["Size", disk.size_bytes ? fmtBytes(disk.size_bytes) : "—"],
+    ["Temp", temp == null ? "—" : `${Number(temp).toFixed(1)} °C`],
+  ];
+  if (serial) rows.push(["Serial", serial]);
+  if (partsLine) rows.push(["Partitions", partsLine]);
+  const fsHtml = (filesystems || []).map((fs) => {
     const pct = Math.max(0, Math.min(100, Number(fs.used_pct) || 0));
     const tone = pct >= 90 ? "bad" : pct >= 80 ? "warn" : "";
-    return `<div class="fs-row">
-      <div class="fs-name">
-        <strong>${fs.mount}</strong>
-        <small>${fs.device}${fs.fstype ? ` · ${fs.fstype}` : ""}</small>
-        <div class="progress ${tone}"><span style="width:${pct}%"></span></div>
-      </div>
-      <div class="fs-stats">${fmtFs(fs.used)}/${fmtFs(fs.total)} - ${fmtFs(fs.free)} free</div>
+    return `<div class="drive-col-fs">
+      <strong>${fs.mount}</strong>
+      <span class="sub">${fs.fstype || "fs"} · ${fmtFs(fs.used)}/${fmtFs(fs.total)} · ${fmtFs(fs.free)} free</span>
+      <div class="progress ${tone}"><span style="width:${pct}%"></span></div>
     </div>`;
-  }).join("")}</div>`;
+  }).join("");
+  return `<section class="drive-col">
+    <small class="drive-col-title">Information</small>
+    ${renderDriveKvTable(rows)}
+    ${fsHtml ? `<div class="drive-col-fs-wrap">${fsHtml}</div>` : ""}
+  </section>`;
+}
+
+function renderDriveHistoryColumn(disk, total) {
+  const rows = [
+    ["24h read", fmtBytes(total.read_bytes || 0)],
+    ["24h write", fmtBytes(total.write_bytes || 0)],
+    ["Read total", fmtBytes(disk.read_bytes || 0)],
+    ["Write total", fmtBytes(disk.write_bytes || 0)],
+    ["Read ops", disk.reads ?? "—"],
+    ["Write ops", disk.writes ?? "—"],
+  ];
+  return renderDriveKvColumn("History", rows);
+}
+
+function renderDriveLiveColumn(disk, util, tone) {
+  const rows = [
+    ["Read", fmtRate(disk.read_bps)],
+    ["Write", fmtRate(disk.write_bps)],
+    ["Read IOPS", Number(disk.read_iops || 0).toFixed(0)],
+    ["Write IOPS", Number(disk.write_iops || 0).toFixed(0)],
+    ["Busy", `<span>${Number(util).toFixed(1)}%</span><div class="progress ${tone}"><span style="width:${util}%"></span></div>`],
+  ];
+  return renderDriveKvColumn("Live", rows);
+}
+
+function renderDriveSmartSection(smart) {
+  const latest = (smart && smart.latest) || null;
+  const shortTest = (smart && smart.short) || null;
+  const longTest = (smart && smart.long) || null;
+  if (!latest && !shortTest && !longTest) {
+    return `<section class="drive-smart-block"><small class="drive-col-title">SMART</small><div class="drive-empty">No stored SMART results yet</div></section>`;
+  }
+  const health = (latest && latest.health) || (latest && latest.passed === true ? "PASSED" : latest && latest.passed === false ? "FAILED" : "—");
+  const healthClass = health === "FAILED" || (latest && latest.passed === false) ? "bad" : health === "PASSED" || (latest && latest.passed === true) ? "good" : "";
+  const rows = [
+    ["Health", `<span class="${healthClass}">${health}</span>`],
+    ["Short test", shortTest ? `${smartOutcome(shortTest)} · ${fmtDateTime(shortTest.ts)}` : "—"],
+    ["Long test", longTest ? `${smartOutcome(longTest)} · ${fmtDateTime(longTest.ts)}` : "—"],
+    ["Reallocated", latest && latest.reallocated != null ? latest.reallocated : "—"],
+    ["Pending", latest && latest.pending != null ? latest.pending : "—"],
+    ["Uncorrectable", latest && latest.uncorrectable != null ? latest.uncorrectable : "—"],
+    ["CRC errors", latest && latest.crc_errors != null ? latest.crc_errors : "—"],
+    ["Power-on hours", latest && latest.power_on_hours != null ? latest.power_on_hours : "—"],
+  ];
+  return `<section class="drive-smart-block"><small class="drive-col-title">SMART</small>${renderDriveKvTable(rows)}</section>`;
 }
 
 function renderDrivesPage(payload) {
@@ -1277,36 +1366,15 @@ function renderDrivesPage(payload) {
     const parts = (disk.partitions || []).map((part) => (
       `${part.name} ${fmtBytes(part.size_bytes || 0)}${part.mounts && part.mounts.length ? ` · ${part.mounts.join(", ")}` : ""}`
     )).join(" · ");
-    const meta = [
-      ["Model", disk.model || "—"],
-      ["Vendor", disk.vendor || "—"],
-      ["Firmware", disk.firmware || "—"],
-      ["Serial", disk.serial || "—"],
-      ["Type", disk.kind || "—"],
-      ["Size", disk.size_bytes ? fmtBytes(disk.size_bytes) : "—"],
-      ["Temp", temp == null ? "—" : `${Number(temp).toFixed(1)} °C`],
-      ["Scheduler", disk.scheduler || "—"],
-      ["Queue", disk.nr_requests ?? "—"],
-      ["In flight", disk.inflight ?? "—"],
-      ["Read ahead", disk.read_ahead_kb == null ? "—" : `${disk.read_ahead_kb} KB`],
-      ["Write cache", disk.write_cache || "—"],
-      ["Logical block", disk.logical_block ? `${disk.logical_block} B` : "—"],
-      ["Physical block", disk.physical_block ? `${disk.physical_block} B` : "—"],
-      ["TRIM", disk.discard_max_bytes ? fmtBytes(disk.discard_max_bytes) : "no"],
-      ["Reads", disk.reads ?? "—"],
-      ["Writes", disk.writes ?? "—"],
-      ["Read total", fmtBytes(disk.read_bytes || 0)],
-      ["Write total", fmtBytes(disk.write_bytes || 0)],
-      ["24h read", fmtBytes(total.read_bytes || 0)],
-      ["24h write", fmtBytes(total.write_bytes || 0)],
-    ];
+    const serial = smartSerial(disk);
     return `<article class="drive-card">
       <h3>${title}${disk.label ? ` <span class="sub">${disk.name}</span>` : ""}</h3>
-      <small>${fmtRate(disk.read_bps)} read · ${fmtRate(disk.write_bps)} write · ${Number(disk.read_iops || 0).toFixed(0)} / ${Number(disk.write_iops || 0).toFixed(0)} IOPS</small>
-      <div class="progress ${tone}"><span style="width:${util}%"></span></div>
-      <div class="drive-meta">${meta.map(([label, value]) => `<div><small>${label}</small><strong>${value}</strong></div>`).join("")}</div>
-      ${parts ? `<div class="drive-parts"><small>Partitions</small><div>${parts}</div></div>` : ""}
-      ${renderDriveFilesystems(disk.filesystems || [])}
+      <div class="drive-columns">
+        ${renderDriveInfoColumn(disk, temp, serial, parts, disk.filesystems || [])}
+        ${renderDriveHistoryColumn(disk, total)}
+        ${renderDriveLiveColumn(disk, util, tone)}
+      </div>
+      ${renderDriveSmartSection(disk.smart)}
     </article>`;
   }).join("") || "No drives reported";
 

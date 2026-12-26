@@ -87,9 +87,11 @@ async def sampler_loop() -> None:
             last_usage = started
 
         await sync_speedtest(system)
+        await sync_smart(system)
 
         disks = [dict(disk) for disk in system.get("disks") or []]
         collector.filesystems_for_disks(disks, collector.disk_usage)
+        collector.smarts_for_disks(disks, (system.get("smart") or {}).get("latest") or [])
         snapshot = {
             **system,
             "disks": disks,
@@ -245,6 +247,18 @@ async def sampler_loop() -> None:
 
         elapsed = time.time() - started
         await asyncio.sleep(max(0.05, SAMPLE_INTERVAL - elapsed))
+
+
+async def sync_smart(system: dict[str, Any]) -> None:
+    file_payload = system.get("smart") or {}
+    file_results = file_payload.get("results") or []
+    if file_results:
+        await asyncio.to_thread(db.insert_smart_results, file_results)
+    latest = await asyncio.to_thread(db.fetch_latest_smart_results)
+    system["smart"] = {
+        "path": file_payload.get("path") or "",
+        "latest": latest,
+    }
 
 
 async def sync_speedtest(system: dict[str, Any]) -> None:

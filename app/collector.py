@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from app.config import DOCKER_SOCK, DRIVE_TEMP_INTERVAL, HOST_PROC, HOST_ROOT, HOST_SYS, SPEEDTEST_PATH
+from app.config import DOCKER_SOCK, DRIVE_TEMP_INTERVAL, HOST_PROC, HOST_ROOT, HOST_SYS, SMART_PATH, SPEEDTEST_PATH
 from app.sockstats import tcp_byte_stats
 
 
@@ -94,6 +94,7 @@ class Collector:
         self.drive_temps_at = 0.0
         self.prev_vmstat: tuple[dict[str, int], float] | None = None
         self.speedtest_cache: tuple[float, dict[str, Any]] | None = None
+        self.smart_cache: tuple[float, dict[str, Any]] | None = None
         self.page_size = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
         self.clk_tck = _clk_tck()
         self.ncpu = os.cpu_count() or 1
@@ -157,6 +158,7 @@ class Collector:
             "network": self._network_details(interfaces),
             "net_rx_bps": net_rx,
             "net_tx_bps": net_tx,
+            "smart": self._smart_results(),
         }
 
     def refresh_disk_usage(self) -> list[dict[str, Any]]:
@@ -1617,6 +1619,35 @@ class Collector:
             return rel
         return None
 
+    def smarts_for_disks(self, disks: list[dict[str, Any]], results: list[dict[str, Any]]) -> None:
+        by_device: dict[str, dict[str, dict[str, Any]]] = {}
+        by_serial: dict[str, dict[str, dict[str, Any]]] = {}
+        for row in results or []:
+            test_type = str(row.get("test_type") or "").lower()
+            if test_type not in {"short", "long"}:
+                continue
+            device = _smart_device_name(row.get("device"))
+            serial = str(row.get("serial") or "").strip()
+            if device:
+                by_device.setdefault(device, {})[test_type] = row
+            if serial:
+                by_serial.setdefault(serial, {})[test_type] = row
+        for disk in disks:
+            matched = dict(by_device.get(str(disk.get("name") or ""), {}))
+            serial = str(disk.get("serial") or "").strip()
+            if serial and serial in by_serial:
+                for test_type, row in by_serial[serial].items():
+                    matched.setdefault(test_type, row)
+            latest = None
+            for row in matched.values():
+                if latest is None or float(row.get("ts") or 0) >= float(latest.get("ts") or 0):
+                    latest = row
+            disk["smart"] = {
+                "short": matched.get("short"),
+                "long": matched.get("long"),
+                "latest": latest,
+            }
+
     def filesystems_for_disks(self, disks: list[dict[str, Any]], usage: list[dict[str, Any]]) -> None:
         for disk in disks:
             disk["filesystems"] = []
@@ -1866,6 +1897,93 @@ class Collector:
             "drop_ps": sum(float(iface.get("drop_ps") or 0) for iface in physical),
             "speedtest": self._speedtest_results(),
         }
+
+    def _smart_results(self) -> dict[str, Any]:
+        now = time.time()
+        if self.smart_cache and now - self.smart_cache[0] < 30:
+            return self.smart_cache[1]
+        results: list[dict[str, Any]] = []
+        seen: set[tuple[str, str, float]] = set()
+        used_paths: list[str] = []
+        for path in self._smart_paths():
+            rows = self._read_smart_file(path)
+            if not rows:
+                continue
+            used_paths.append(path)
+            for row in rows:
+                key = (str(row.get("device") or ""), str(row.get("test_type") or ""), float(row.get("ts") or 0))
+                if key in seen:
+                    continue
+                seen.add(key)
+                results.append(row)
+        results.sort(key=lambda item: item.get("ts") or 0)
+        payload = {
+            "path": used_paths[0] if used_paths else "",
+            "results": results,
+        }
+        self.smart_cache = (now, payload)
+        return payload
+
+    def _smart_paths(self) -> list[str]:
+        roots: list[str] = []
+        if SMART_PATH:
+            roots.append(SMART_PATH)
+            if not SMART_PATH.startswith(HOST_ROOT) and SMART_PATH.startswith("/"):
+                roots.append(os.path.join(HOST_ROOT, SMART_PATH.lstrip("/")))
+        roots.append(os.path.join(HOST_ROOT, "mnt", "ssd1_system", "Other", "Smart-test"))
+        files: list[str] = []
+        seen: set[str] = set()
+        for root in roots:
+            candidates = [root]
+            if os.path.isdir(root):
+                try:
+                    names = sorted(os.listdir(root))
+                except OSError:
+                    names = []
+                candidates = [
+                    os.path.join(root, name)
+                    for name in names
+                    if name.endswith((".json", ".jsonl"))
+                ]
+            elif not root.endswith((".json", ".jsonl")):
+                candidates = [root + ".json", root + ".jsonl", os.path.join(root, "smart.json")]
+            for path in candidates:
+                if path and path not in seen:
+                    seen.add(path)
+                    files.append(path)
+        return files
+
+    def _read_smart_file(self, path: str) -> list[dict[str, Any]]:
+        try:
+            raw = _read_text(path).strip()
+        except OSError:
+            return []
+        if not raw:
+            return []
+        rows: list[Any] = []
+        if raw[0] in "[{":
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, list):
+                rows = parsed
+            elif isinstance(parsed, dict):
+                if isinstance(parsed.get("results"), list):
+                    rows = parsed["results"]
+                else:
+                    rows = [parsed]
+        if not rows:
+            for line in raw.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        results = [_normalize_smart(row) for row in rows]
+        return [row for row in results if row]
 
     def _speedtest_results(self) -> dict[str, Any]:
         now = time.time()
@@ -2290,6 +2408,175 @@ def _is_partition(name: str) -> bool:
     if name[:-1].startswith(("sd", "hd", "vd", "xvd")) and name[-1].isdigit():
         return True
     return False
+
+
+def _smart_device_name(value: Any) -> str:
+    text = str(value or "").strip()
+    if text.startswith("/dev/"):
+        text = text[5:]
+    return text.split("/")[-1]
+
+
+def _smart_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _smart_float(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _ata_attr(table: Any, attr_id: int) -> int | None:
+    if not isinstance(table, list):
+        return None
+    for item in table:
+        if not isinstance(item, dict):
+            continue
+        if _smart_int(item.get("id")) != attr_id:
+            continue
+        raw = item.get("raw")
+        if isinstance(raw, dict) and raw.get("value") is not None:
+            return _smart_int(raw.get("value"))
+        return _smart_int(item.get("raw_value") or item.get("value"))
+    return None
+
+
+def _smart_test_type(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    if "long" in text or "extended" in text:
+        return "long"
+    if "short" in text:
+        return "short"
+    return ""
+
+
+def _normalize_smart(row: Any) -> dict[str, Any] | None:
+    if not isinstance(row, dict):
+        return None
+    raw = row.get("smartctl") if isinstance(row.get("smartctl"), dict) else row
+    device_info = raw.get("device") if isinstance(raw.get("device"), dict) else {}
+    device = _smart_device_name(
+        row.get("device")
+        or row.get("device_path")
+        or device_info.get("name")
+        or device_info.get("info_name")
+    )
+    test_type = _smart_test_type(row.get("test_type") or row.get("type"))
+    self_test = _latest_smart_self_test(raw, test_type)
+    if not test_type and self_test:
+        test_type = _smart_test_type(self_test.get("type"))
+    if not device or test_type not in {"short", "long"}:
+        return None
+    ts = _speedtest_ts(row.get("timestamp") or row.get("ts") or row.get("updated"))
+    if ts is None and isinstance(raw.get("local_time"), dict):
+        ts = _smart_float(raw["local_time"].get("asctime"))
+        if ts is None:
+            ts = _speedtest_ts(raw["local_time"].get("asctime"))
+    if ts is None:
+        return None
+    health_passed = None
+    if isinstance(raw.get("smart_status"), dict) and "passed" in raw["smart_status"]:
+        health_passed = bool(raw["smart_status"].get("passed"))
+    passed = row.get("passed")
+    if passed is None and self_test:
+        passed = self_test.get("passed")
+    if passed is None:
+        passed = health_passed
+    status = row.get("status") or (self_test.get("status") if self_test else "") or ""
+    ata = raw.get("ata_smart_attributes") if isinstance(raw.get("ata_smart_attributes"), dict) else {}
+    table = ata.get("table")
+    nvme = raw.get("nvme_smart_health_information_log") if isinstance(raw.get("nvme_smart_health_information_log"), dict) else {}
+    temperature = row.get("temperature_c")
+    if temperature is None and isinstance(raw.get("temperature"), dict):
+        temperature = raw["temperature"].get("current")
+    if temperature is None:
+        temperature = nvme.get("temperature")
+    power_on = row.get("power_on_hours")
+    if power_on is None and isinstance(raw.get("power_on_time"), dict):
+        power_on = raw["power_on_time"].get("hours")
+    if power_on is None:
+        power_on = nvme.get("power_on_hours")
+    reallocated = row.get("reallocated")
+    if reallocated is None:
+        reallocated = _ata_attr(table, 5)
+    pending = row.get("pending")
+    if pending is None:
+        pending = _ata_attr(table, 197)
+    uncorrectable = row.get("uncorrectable")
+    if uncorrectable is None:
+        uncorrectable = _ata_attr(table, 198)
+        if uncorrectable is None:
+            uncorrectable = nvme.get("media_errors")
+    crc_errors = row.get("crc_errors")
+    if crc_errors is None:
+        crc_errors = _ata_attr(table, 199)
+    health = row.get("health")
+    if not health and health_passed is not None:
+        health = "PASSED" if health_passed else "FAILED"
+    return {
+        "ts": ts,
+        "device": device,
+        "test_type": test_type,
+        "serial": str(row.get("serial") or raw.get("serial_number") or "").strip(),
+        "model": str(row.get("model") or raw.get("model_name") or "").strip(),
+        "passed": None if passed is None else bool(passed),
+        "health": str(health or ""),
+        "status": str(status or ""),
+        "duration_seconds": _smart_int(row.get("duration_seconds") or (self_test.get("duration_seconds") if self_test else None)),
+        "temperature_c": _smart_float(temperature),
+        "power_on_hours": _smart_int(power_on),
+        "reallocated": _smart_int(reallocated),
+        "pending": _smart_int(pending),
+        "uncorrectable": _smart_int(uncorrectable),
+        "crc_errors": _smart_int(crc_errors),
+    }
+
+
+def _latest_smart_self_test(raw: dict[str, Any], wanted: str) -> dict[str, Any] | None:
+    entries: list[dict[str, Any]] = []
+    ata_log = raw.get("ata_smart_self_test_log") if isinstance(raw.get("ata_smart_self_test_log"), dict) else {}
+    standard = ata_log.get("standard") if isinstance(ata_log.get("standard"), dict) else {}
+    for item in standard.get("table") or []:
+        if not isinstance(item, dict):
+            continue
+        type_info = item.get("type") if isinstance(item.get("type"), dict) else {}
+        status_info = item.get("status") if isinstance(item.get("status"), dict) else {}
+        entries.append(
+            {
+                "type": type_info.get("string") or item.get("type"),
+                "status": status_info.get("string") or item.get("status"),
+                "passed": status_info.get("passed"),
+            }
+        )
+    nvme_log = raw.get("nvme_self_test_log") if isinstance(raw.get("nvme_self_test_log"), dict) else {}
+    for item in nvme_log.get("table") or []:
+        if not isinstance(item, dict):
+            continue
+        code = item.get("self_test_code") if isinstance(item.get("self_test_code"), dict) else {}
+        result = item.get("self_test_result") if isinstance(item.get("self_test_result"), dict) else {}
+        entries.append(
+            {
+                "type": code.get("string") or item.get("self_test_code"),
+                "status": result.get("string") or item.get("self_test_result"),
+                "passed": result.get("value") == 0 if result.get("value") is not None else None,
+            }
+        )
+    for entry in entries:
+        kind = _smart_test_type(entry.get("type"))
+        if wanted and kind != wanted:
+            continue
+        if kind in {"short", "long"}:
+            return entry
+    return None
 
 
 def _normalize_speedtest(row: Any) -> dict[str, Any] | None:

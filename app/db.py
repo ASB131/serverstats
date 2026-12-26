@@ -6,7 +6,7 @@ from typing import Any
 import psycopg
 from psycopg.rows import dict_row
 
-from app.config import DATABASE_URL, HISTORY_HOURS, SPEEDTEST_HISTORY_HOURS
+from app.config import DATABASE_URL, HISTORY_HOURS, SMART_HISTORY_HOURS, SPEEDTEST_HISTORY_HOURS
 
 
 SCHEMA = """
@@ -73,10 +73,30 @@ CREATE TABLE IF NOT EXISTS speedtest_results (
     url TEXT
 );
 
+CREATE TABLE IF NOT EXISTS smart_results (
+    ts TIMESTAMPTZ NOT NULL,
+    device TEXT NOT NULL,
+    test_type TEXT NOT NULL,
+    serial TEXT,
+    model TEXT,
+    passed BOOLEAN,
+    health TEXT,
+    status TEXT,
+    duration_seconds INTEGER,
+    temperature_c REAL,
+    power_on_hours INTEGER,
+    reallocated INTEGER,
+    pending INTEGER,
+    uncorrectable INTEGER,
+    crc_errors INTEGER,
+    PRIMARY KEY (device, test_type, ts)
+);
+
 CREATE INDEX IF NOT EXISTS idx_disk_metrics_ts ON disk_metrics (ts);
 CREATE INDEX IF NOT EXISTS idx_net_metrics_ts ON net_metrics (ts);
 CREATE INDEX IF NOT EXISTS idx_temp_metrics_ts ON temp_metrics (ts);
 CREATE INDEX IF NOT EXISTS idx_cpu_core_metrics_ts ON cpu_core_metrics (ts);
+CREATE INDEX IF NOT EXISTS idx_smart_results_device ON smart_results (device, test_type, ts DESC);
 """
 
 MIGRATIONS = """
@@ -267,6 +287,10 @@ def prune_history() -> None:
             "DELETE FROM speedtest_results WHERE ts < NOW() - (%s * INTERVAL '1 hour')",
             (SPEEDTEST_HISTORY_HOURS,),
         )
+        conn.execute(
+            "DELETE FROM smart_results WHERE ts < NOW() - (%s * INTERVAL '1 hour')",
+            (SMART_HISTORY_HOURS,),
+        )
         conn.commit()
 
 
@@ -291,6 +315,50 @@ def insert_speedtest_results(results: list[dict[str, Any]]) -> None:
                 rows,
             )
         conn.commit()
+
+
+def insert_smart_results(results: list[dict[str, Any]]) -> None:
+    rows = [row for row in results if row.get("ts") is not None and row.get("device") and row.get("test_type")]
+    if not rows:
+        return
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.executemany(
+                """
+                INSERT INTO smart_results (
+                    ts, device, test_type, serial, model, passed, health, status,
+                    duration_seconds, temperature_c, power_on_hours, reallocated,
+                    pending, uncorrectable, crc_errors
+                ) VALUES (
+                    to_timestamp(%(ts)s), %(device)s, %(test_type)s, %(serial)s, %(model)s,
+                    %(passed)s, %(health)s, %(status)s, %(duration_seconds)s, %(temperature_c)s,
+                    %(power_on_hours)s, %(reallocated)s, %(pending)s, %(uncorrectable)s, %(crc_errors)s
+                )
+                ON CONFLICT (device, test_type, ts) DO NOTHING
+                """,
+                rows,
+            )
+        conn.commit()
+
+
+def fetch_latest_smart_results() -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT DISTINCT ON (device, test_type)
+                   EXTRACT(EPOCH FROM ts) AS ts, device, test_type, serial, model,
+                   passed, health, status, duration_seconds, temperature_c,
+                   power_on_hours, reallocated, pending, uncorrectable, crc_errors
+            FROM smart_results
+            WHERE ts >= NOW() - (%s * INTERVAL '1 hour')
+            ORDER BY device, test_type, ts DESC
+            """,
+            (SMART_HISTORY_HOURS,),
+        ).fetchall()
+    latest = [dict(row) for row in rows]
+    for row in latest:
+        row["ts"] = float(row["ts"]) if row.get("ts") is not None else None
+    return latest
 
 
 def fetch_speedtest_results(limit: int = 48) -> list[dict[str, Any]]:
