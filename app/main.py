@@ -18,6 +18,7 @@ from app import db
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 LIVE_HISTORY = 120
+CPU_LIVE_HISTORY = 300
 
 
 class Hub:
@@ -53,6 +54,7 @@ collector = Collector()
 hub = Hub()
 latest: dict[str, Any] = {}
 live_points: deque[dict[str, Any]] = deque(maxlen=LIVE_HISTORY)
+cpu_live_points: deque[dict[str, Any]] = deque(maxlen=CPU_LIVE_HISTORY)
 pending_samples: list[dict[str, Any]] = []
 pending_lock = asyncio.Lock()
 
@@ -104,6 +106,24 @@ async def sampler_loop() -> None:
                 "disks": system["disks"],
             }
         )
+        cpu_live_points.append(
+            {
+                "ts": system["ts"],
+                "cpu_pct": system["cpu_pct"],
+                "cpu_freq_mhz": cpu.get("freq_mhz"),
+                "cpu_temp": cpu.get("package_temp"),
+                "cores": [
+                    {
+                        "id": core.get("id"),
+                        "core_id": core.get("core_id"),
+                        "usage_pct": core.get("usage_pct"),
+                        "freq_mhz": core.get("freq_mhz"),
+                        "temp_c": core.get("temp_c"),
+                    }
+                    for core in (cpu.get("cores") or [])
+                ],
+            }
+        )
 
         async with pending_lock:
             pending_samples.append(
@@ -120,6 +140,7 @@ async def sampler_loop() -> None:
                     "disk_read_bps": system["disk_read_bps"],
                     "disk_write_bps": system["disk_write_bps"],
                     "cpu_freq_mhz": (system.get("cpu") or {}).get("freq_mhz"),
+                    "cores": (system.get("cpu") or {}).get("cores") or [],
                     "disks": system["disks"],
                     "temps": system["temps"],
                     "interfaces": [
@@ -131,7 +152,14 @@ async def sampler_loop() -> None:
             )
 
         if watching:
-            await hub.broadcast({"type": "live", "data": snapshot, "sparklines": list(live_points)})
+            await hub.broadcast(
+                {
+                    "type": "live",
+                    "data": snapshot,
+                    "sparklines": list(live_points),
+                    "cpu_sparklines": list(cpu_live_points),
+                }
+            )
 
         if time.time() - last_flush >= HISTORY_FLUSH_SECONDS:
             await flush_history()
@@ -194,7 +222,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     try:
         if latest:
             await websocket.send_json(
-                {"type": "live", "data": latest, "sparklines": list(live_points)}
+                {
+                    "type": "live",
+                    "data": latest,
+                    "sparklines": list(live_points),
+                    "cpu_sparklines": list(cpu_live_points),
+                }
             )
         while True:
             await websocket.receive_text()

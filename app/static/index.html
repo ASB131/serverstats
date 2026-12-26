@@ -298,33 +298,34 @@
           <div class="panel-head">
             <div>
               <h2>CPU usage</h2>
-              <p class="hint">Overall processor use, not individual cores</p>
+              <p class="hint">Last 5 minutes, overall plus every logical CPU</p>
             </div>
           </div>
-          <canvas id="cpu-live-usage" class="cpu-wide-chart" height="160"></canvas>
+          <div id="cpu-live-usage-legend" class="legend"></div>
+          <canvas id="cpu-live-usage" class="cpu-wide-chart" height="180"></canvas>
         </section>
 
         <section class="panel">
           <div class="panel-head">
             <div>
               <h2>Frequency</h2>
-              <p class="hint">Overall average frequency across cores</p>
+              <p class="hint">Last 5 minutes, overall plus every logical CPU</p>
             </div>
           </div>
-          <canvas id="cpu-live-freq" class="cpu-wide-chart" height="160"></canvas>
+          <div id="cpu-live-freq-legend" class="legend"></div>
+          <canvas id="cpu-live-freq" class="cpu-wide-chart" height="180"></canvas>
         </section>
 
         <section class="panel">
           <div class="panel-head">
             <div>
               <h2>Temperature</h2>
-              <p class="hint">CPU sensors only. Hover shows every CPU reading.</p>
+              <p class="hint">Last 5 minutes, overall plus every core</p>
             </div>
           </div>
           <div id="cpu-temps-empty" class="chips">No CPU sensors reported</div>
           <div id="cpu-temps-legend" class="legend" hidden></div>
           <canvas id="cpu-live-temp" class="cpu-wide-chart" height="180" hidden></canvas>
-          <div id="cpu-temps-now" class="chips" hidden></div>
         </section>
 
         <section class="panel">
@@ -337,15 +338,18 @@
           <div class="cpu-history">
             <div>
               <h3>CPU %</h3>
-              <canvas id="cpu-page-hist" class="cpu-wide-chart" height="140"></canvas>
+              <div id="cpu-page-hist-legend" class="legend"></div>
+              <canvas id="cpu-page-hist" class="cpu-wide-chart" height="180"></canvas>
             </div>
             <div>
               <h3>Frequency</h3>
-              <canvas id="cpu-page-hist-freq" class="cpu-wide-chart" height="140"></canvas>
+              <div id="cpu-page-hist-freq-legend" class="legend"></div>
+              <canvas id="cpu-page-hist-freq" class="cpu-wide-chart" height="180"></canvas>
             </div>
             <div>
               <h3>Temperature</h3>
-              <canvas id="cpu-page-hist-temp" class="cpu-wide-chart" height="140"></canvas>
+              <div id="cpu-page-hist-temp-legend" class="legend"></div>
+              <canvas id="cpu-page-hist-temp" class="cpu-wide-chart" height="180"></canvas>
             </div>
           </div>
         </section>
