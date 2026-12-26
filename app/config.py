@@ -15,6 +15,7 @@ SMART_HISTORY_HOURS = int(os.environ.get("SMART_HISTORY_HOURS", "8760"))
 SAMPLE_INTERVAL = float(os.environ.get("SAMPLE_INTERVAL", "1"))
 DISK_USAGE_INTERVAL = float(os.environ.get("DISK_USAGE_INTERVAL", "60"))
 DRIVE_TEMP_INTERVAL = float(os.environ.get("DRIVE_TEMP_INTERVAL", "60"))
+AUTOMATION_INTERVAL = float(os.environ.get("AUTOMATION_INTERVAL", "15"))
 SPEEDTEST_PATH = os.environ.get(
     "SPEEDTEST_PATH",
     "/mnt/ssd1_system/Other/Speed-test/speedtest.jsonl",

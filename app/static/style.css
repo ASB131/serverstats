@@ -500,6 +500,38 @@ th.sortable.sorted.asc::after { content: " ↑"; }
   gap: 8px;
 }
 .fan-misc-sensor span { color: var(--muted); font-weight: 600; }
+.table-wrap {
+  overflow-x: auto;
+}
+.schedules-table {
+  width: 100%;
+  table-layout: fixed;
+}
+.schedules-table .sched-cmd {
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82rem;
+}
+.schedules-table tr.pinned td:first-child {
+  font-weight: 600;
+}
+.schedules-state {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  text-transform: lowercase;
+}
+.schedules-state.active { background: rgba(38, 191, 148, 0.15); color: #1a9a75; }
+.schedules-state.failed, .schedules-state.bad { background: rgba(230, 83, 60, 0.15); color: #c43d28; }
+.schedules-state.inactive, .schedules-state.unknown { background: rgba(108, 117, 125, 0.12); color: #6c757d; }
+.schedules-state.waiting { background: rgba(132, 90, 223, 0.12); color: #6f42c1; }
+#schedules-overview-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@media (max-width: 640px) {
+  #schedules-overview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 #fans-status-grid {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }

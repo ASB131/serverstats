@@ -56,6 +56,7 @@ const els = {
   pageNetwork: document.getElementById("page-network"),
   pageDrives: document.getElementById("page-drives"),
   pageFans: document.getElementById("page-fans"),
+  pageSchedules: document.getElementById("page-schedules"),
 };
 
 document.getElementById("proc-filter").addEventListener("input", (event) => {
@@ -1571,6 +1572,111 @@ function renderFansHwmon(chips) {
   return blocks.join("") || '<div class="chips">No hwmon sensors reported</div>';
 }
 
+function htmlEscape(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function schedulesStateClass(active) {
+  const state = String(active || "").toLowerCase();
+  if (state === "active") return "active";
+  if (state === "failed") return "failed";
+  if (state === "waiting") return "waiting";
+  if (state === "inactive" || state === "not-found") return "inactive";
+  return "unknown";
+}
+
+function formatSchedulesState(row) {
+  const active = row.active || "unknown";
+  const sub = row.sub ? ` · ${row.sub}` : "";
+  return `<span class="schedules-state ${schedulesStateClass(active)}">${htmlEscape(active)}${htmlEscape(sub)}</span>`;
+}
+
+function renderSchedulesPage(data) {
+  const auto = data.automation || {};
+  const cron = auto.cron || [];
+  const timers = auto.timers || [];
+  const services = auto.services || [];
+  const failed = auto.failed || [];
+  const periodic = auto.periodic || {};
+
+  const banner = document.getElementById("schedules-failed-banner");
+  if (failed.length) {
+    banner.hidden = false;
+    banner.className = "fans-status-banner bad";
+    banner.textContent = `${failed.length} failed service${failed.length === 1 ? "" : "s"}: ${failed.map((row) => row.name).join(", ")}`;
+  } else {
+    banner.hidden = false;
+    banner.className = "fans-status-banner ok";
+    banner.textContent = "No failed systemd units detected";
+  }
+
+  const running = services.filter((row) => row.active === "active").length;
+  document.getElementById("schedules-overview-grid").innerHTML = [
+    ["Cron jobs", String(cron.length)],
+    ["Timers", String(timers.length)],
+    ["Enabled services", String(services.length)],
+    ["Running", String(running)],
+  ].map(([label, value]) => `<div><small>${label}</small><strong>${value}</strong></div>`).join("");
+
+  const cronEmpty = document.getElementById("schedules-cron-empty");
+  const cronTable = document.getElementById("schedules-cron-table");
+  const cronBody = document.getElementById("schedules-cron-body");
+  const hasCron = cron.length > 0;
+  cronEmpty.hidden = hasCron;
+  cronTable.hidden = !hasCron;
+  if (hasCron) {
+    cronBody.innerHTML = cron.map((row) => (
+      `<tr><td>${htmlEscape(row.schedule)}</td><td>${htmlEscape(row.user)}</td>`
+      + `<td class="sched-cmd">${htmlEscape(row.command)}</td><td>${htmlEscape(row.source)}</td></tr>`
+    )).join("");
+  }
+
+  const timersEmpty = document.getElementById("schedules-timers-empty");
+  const timersTable = document.getElementById("schedules-timers-table");
+  const timersBody = document.getElementById("schedules-timers-body");
+  const hasTimers = timers.length > 0;
+  timersEmpty.hidden = hasTimers;
+  timersTable.hidden = !hasTimers;
+  if (hasTimers) {
+    timersBody.innerHTML = timers.map((row) => (
+      `<tr class="${row.pinned ? "pinned" : ""}"><td>${htmlEscape(row.name)}</td>`
+      + `<td>${htmlEscape(row.on_calendar || "—")}</td><td class="sched-cmd">${htmlEscape(row.unit)}</td>`
+      + `<td>${formatSchedulesState(row)}</td></tr>`
+    )).join("");
+  }
+
+  const servicesEmpty = document.getElementById("schedules-services-empty");
+  const servicesTable = document.getElementById("schedules-services-table");
+  const servicesBody = document.getElementById("schedules-services-body");
+  const hasServices = services.length > 0;
+  servicesEmpty.hidden = hasServices;
+  servicesTable.hidden = !hasServices;
+  if (hasServices) {
+    servicesBody.innerHTML = services.map((row) => (
+      `<tr class="${row.pinned ? "pinned" : ""}"><td>${htmlEscape(row.name)}</td>`
+      + `<td>${htmlEscape(row.description || "—")}</td><td>${formatSchedulesState(row)}</td></tr>`
+    )).join("");
+  }
+
+  const periodicPanel = document.getElementById("schedules-periodic-panel");
+  const periodicEl = document.getElementById("schedules-periodic");
+  const periodicKeys = Object.keys(periodic);
+  if (!periodicKeys.length) {
+    periodicPanel.hidden = true;
+    periodicEl.innerHTML = "";
+  } else {
+    periodicPanel.hidden = false;
+    periodicEl.innerHTML = periodicKeys.map((key) => {
+      const items = periodic[key] || [];
+      return `<div><strong>cron.${htmlEscape(key)}</strong> — ${items.map((name) => htmlEscape(name)).join(", ")}</div>`;
+    }).join("");
+  }
+}
+
 function renderFansPage(data) {
   const fans = data.fans || {};
   const fc = fans.fancontrol || {};
@@ -1702,13 +1808,14 @@ function renderDrivesHistory(history) {
 }
 
 function showPage(page) {
-  state.page = page === "cpu" || page === "ram" || page === "network" || page === "drives" || page === "fans" ? page : "home";
+  state.page = page === "cpu" || page === "ram" || page === "network" || page === "drives" || page === "fans" || page === "schedules" ? page : "home";
   els.pageHome.hidden = state.page !== "home";
   els.pageCpu.hidden = state.page !== "cpu";
   els.pageRam.hidden = state.page !== "ram";
   els.pageNetwork.hidden = state.page !== "network";
   els.pageDrives.hidden = state.page !== "drives";
   els.pageFans.hidden = state.page !== "fans";
+  els.pageSchedules.hidden = state.page !== "schedules";
   document.querySelectorAll(".sidebar a").forEach((link) => {
     link.classList.toggle("active", link.dataset.page === state.page);
   });
@@ -1728,6 +1835,7 @@ function pageFromHash() {
   if (location.hash === "#network") return "network";
   if (location.hash === "#drives") return "drives";
   if (location.hash === "#fans") return "fans";
+  if (location.hash === "#schedules") return "schedules";
   return "home";
 }
 
@@ -1753,6 +1861,10 @@ function renderLive(payload) {
   }
   if (state.page === "fans") {
     renderFansPage(data);
+    return;
+  }
+  if (state.page === "schedules") {
+    renderSchedulesPage(data);
     return;
   }
   const sparks = payload.sparklines || [];

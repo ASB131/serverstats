@@ -10,7 +10,16 @@ from typing import Any
 
 import httpx
 
-from app.config import DOCKER_SOCK, DRIVE_TEMP_INTERVAL, HOST_PROC, HOST_ROOT, HOST_SYS, SMART_PATH, SPEEDTEST_PATH
+from app.config import (
+    AUTOMATION_INTERVAL,
+    DOCKER_SOCK,
+    DRIVE_TEMP_INTERVAL,
+    HOST_PROC,
+    HOST_ROOT,
+    HOST_SYS,
+    SMART_PATH,
+    SPEEDTEST_PATH,
+)
 from app.sockstats import tcp_byte_stats
 
 
@@ -56,6 +65,25 @@ SKIP_MOUNT_PREFIXES = (
 
 VIRTUAL_IFACE_PREFIXES = ("lo", "veth", "br-", "docker", "virbr", "tun", "tap", "wg")
 SKIP_DISK_PREFIXES = ("loop", "ram", "sr", "fd", "zram")
+
+PINNED_SYSTEMD_UNITS = frozenset(
+    {
+        "fancontrol.service",
+        "docker.service",
+        "containerd.service",
+        "smbd.service",
+        "nmbd.service",
+        "fail2ban.service",
+        "ddclient.service",
+        "smartd.service",
+        "smartmontools.service",
+        "nginx.service",
+        "postgresql.service",
+        "ssh.service",
+    }
+)
+
+_CRON_ENV_LINE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
 def _read_text(path: str) -> str:
@@ -153,6 +181,7 @@ class Collector:
         self.prev_vmstat: tuple[dict[str, int], float] | None = None
         self.speedtest_cache: tuple[float, dict[str, Any]] | None = None
         self.smart_cache: tuple[float, dict[str, Any]] | None = None
+        self.automation_cache: tuple[float, dict[str, Any]] | None = None
         self.page_size = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
         self.clk_tck = _clk_tck()
         self.ncpu = os.cpu_count() or 1
@@ -218,6 +247,7 @@ class Collector:
             "net_tx_bps": net_tx,
             "smart": self._smart_results(),
             "fans": self._fans(),
+            "automation": self._automation(),
         }
 
     def refresh_disk_usage(self) -> list[dict[str, Any]]:
@@ -2235,6 +2265,306 @@ class Collector:
             "drop_ps": sum(float(iface.get("drop_ps") or 0) for iface in physical),
             "speedtest": self._speedtest_results(),
         }
+
+    def _host_join(self, *parts: str) -> str:
+        return os.path.join(HOST_ROOT, *parts)
+
+    def _automation(self) -> dict[str, Any]:
+        now = time.time()
+        if self.automation_cache and now - self.automation_cache[0] < AUTOMATION_INTERVAL:
+            return self.automation_cache[1]
+        cron_jobs = self._automation_cron_jobs()
+        services = self._automation_enabled_services()
+        timers = self._automation_enabled_timers()
+        failed = self._automation_failed_services()
+        periodic = self._automation_periodic_dirs()
+        payload = {
+            "cron": cron_jobs,
+            "services": services,
+            "timers": timers,
+            "failed": failed,
+            "periodic": periodic,
+            "refreshed_at": now,
+        }
+        self.automation_cache = (now, payload)
+        return payload
+
+    def _automation_cron_jobs(self) -> list[dict[str, Any]]:
+        jobs: list[dict[str, Any]] = []
+        crontab_path = self._host_join("etc", "crontab")
+        if os.path.isfile(crontab_path):
+            try:
+                jobs.extend(self._parse_crontab_text(_read_text(crontab_path), source="system", user_field=True))
+            except OSError:
+                pass
+        cron_d = self._host_join("etc", "cron.d")
+        if os.path.isdir(cron_d):
+            for name in sorted(os.listdir(cron_d)):
+                if name.startswith("."):
+                    continue
+                path = os.path.join(cron_d, name)
+                if not os.path.isfile(path):
+                    continue
+                try:
+                    jobs.extend(
+                        self._parse_crontab_text(
+                            _read_text(path),
+                            source=f"cron.d/{name}",
+                            user_field=True,
+                        )
+                    )
+                except OSError:
+                    continue
+        spool = self._host_join("var", "spool", "cron", "crontabs")
+        if os.path.isdir(spool):
+            for name in sorted(os.listdir(spool)):
+                if name.startswith("."):
+                    continue
+                path = os.path.join(spool, name)
+                if not os.path.isfile(path):
+                    continue
+                try:
+                    jobs.extend(
+                        self._parse_crontab_text(
+                            _read_text(path),
+                            source=f"crontab:{name}",
+                            user_field=False,
+                            default_user=name,
+                        )
+                    )
+                except OSError:
+                    continue
+        jobs.sort(key=lambda row: (row.get("user") or "", row.get("schedule") or "", row.get("command") or ""))
+        return jobs
+
+    def _parse_crontab_text(
+        self,
+        text: str,
+        *,
+        source: str,
+        user_field: bool,
+        default_user: str = "root",
+    ) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if _CRON_ENV_LINE.match(line):
+                continue
+            parts = line.split(None, 6 if user_field else 5)
+            if user_field:
+                if len(parts) < 7:
+                    continue
+                schedule = " ".join(parts[:5])
+                user = parts[5]
+                command = parts[6]
+            else:
+                if len(parts) < 6:
+                    continue
+                schedule = " ".join(parts[:5])
+                user = default_user
+                command = parts[5]
+            rows.append(
+                {
+                    "source": source,
+                    "user": user,
+                    "schedule": schedule,
+                    "command": command,
+                }
+            )
+        return rows
+
+    def _automation_periodic_dirs(self) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        for key in ("hourly", "daily", "weekly", "monthly"):
+            path = self._host_join("etc", f"cron.{key}")
+            if not os.path.isdir(path):
+                continue
+            names: list[str] = []
+            try:
+                for name in sorted(os.listdir(path)):
+                    if name.startswith("."):
+                        continue
+                    full = os.path.join(path, name)
+                    if os.path.isfile(full) or os.path.islink(full):
+                        names.append(name)
+            except OSError:
+                continue
+            if names:
+                out[key] = names
+        return out
+
+    def _automation_enabled_services(self) -> list[dict[str, Any]]:
+        wants = self._host_join("etc", "systemd", "system", "multi-user.target.wants")
+        rows = self._automation_units_from_wants(wants, ".service")
+        return self._sort_automation_units(rows)
+
+    def _automation_enabled_timers(self) -> list[dict[str, Any]]:
+        wants = self._host_join("etc", "systemd", "system", "timers.target.wants")
+        rows: list[dict[str, Any]] = []
+        if not os.path.isdir(wants):
+            return rows
+        try:
+            names = sorted(os.listdir(wants))
+        except OSError:
+            return rows
+        for name in names:
+            if not name.endswith(".timer"):
+                continue
+            meta = self._systemd_unit_meta(name)
+            timer_path = meta.get("path") or ""
+            on_calendar = self._systemd_unit_value(timer_path, "Timer", "OnCalendar")
+            boot_sec = self._systemd_unit_value(timer_path, "Timer", "OnBootSec")
+            on_unit = self._systemd_unit_value(timer_path, "Timer", "Unit") or name[: -len(".timer")] + ".service"
+            runtime = self._systemd_runtime_state(name)
+            rows.append(
+                {
+                    "name": name,
+                    "description": meta.get("description") or "",
+                    "enabled": True,
+                    "active": runtime.get("active") or "unknown",
+                    "sub": runtime.get("sub") or "",
+                    "on_calendar": on_calendar or boot_sec or "",
+                    "unit": on_unit,
+                    "pinned": name in PINNED_SYSTEMD_UNITS or on_unit in PINNED_SYSTEMD_UNITS,
+                }
+            )
+        return self._sort_automation_units(rows)
+
+    def _automation_units_from_wants(self, wants_dir: str, suffix: str) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        if not os.path.isdir(wants_dir):
+            return rows
+        try:
+            names = sorted(os.listdir(wants_dir))
+        except OSError:
+            return rows
+        for name in names:
+            if not name.endswith(suffix):
+                continue
+            meta = self._systemd_unit_meta(name)
+            runtime = self._systemd_runtime_state(name)
+            rows.append(
+                {
+                    "name": name,
+                    "description": meta.get("description") or "",
+                    "enabled": True,
+                    "active": runtime.get("active") or "inactive",
+                    "sub": runtime.get("sub") or "",
+                    "pinned": name in PINNED_SYSTEMD_UNITS,
+                }
+            )
+        return rows
+
+    def _automation_failed_services(self) -> list[dict[str, Any]]:
+        units_dir = self._host_join("run", "systemd", "units")
+        failed: list[dict[str, Any]] = []
+        if not os.path.isdir(units_dir):
+            return failed
+        try:
+            names = os.listdir(units_dir)
+        except OSError:
+            return failed
+        for name in sorted(names):
+            if not name.endswith(".service"):
+                continue
+            runtime = self._systemd_runtime_state(name)
+            if runtime.get("active") != "failed":
+                continue
+            meta = self._systemd_unit_meta(name)
+            failed.append(
+                {
+                    "name": name,
+                    "description": meta.get("description") or "",
+                    "active": "failed",
+                    "sub": runtime.get("sub") or "",
+                }
+            )
+        return failed
+
+    def _sort_automation_units(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return sorted(
+            rows,
+            key=lambda row: (
+                0 if row.get("pinned") else 1,
+                (row.get("name") or "").lower(),
+            ),
+        )
+
+    def _systemd_runtime_state(self, unit: str) -> dict[str, str]:
+        path = self._host_join("run", "systemd", "units", unit)
+        if not os.path.isfile(path):
+            return {"active": "inactive", "sub": "", "load": "not-found"}
+        state: dict[str, str] = {}
+        try:
+            for line in _read_text(path).splitlines():
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                if key in {"ActiveState", "SubState", "LoadState", "UnitFileState"}:
+                    state[key] = value.strip()
+        except OSError:
+            return {"active": "unknown", "sub": "", "load": ""}
+        return {
+            "active": state.get("ActiveState", "inactive"),
+            "sub": state.get("SubState", ""),
+            "load": state.get("LoadState", ""),
+            "unit_file": state.get("UnitFileState", ""),
+        }
+
+    def _systemd_unit_meta(self, unit: str) -> dict[str, str]:
+        path = self._resolve_systemd_unit_path(unit)
+        if not path:
+            return {"path": "", "description": ""}
+        description = self._systemd_unit_value(path, "Unit", "Description")
+        return {"path": path, "description": description or ""}
+
+    def _resolve_systemd_unit_path(self, unit: str) -> str:
+        candidates = [
+            self._host_join("etc", "systemd", "system", unit),
+            self._host_join("lib", "systemd", "system", unit),
+            self._host_join("usr", "lib", "systemd", "system", unit),
+        ]
+        wants_link = self._host_join("etc", "systemd", "system", "multi-user.target.wants", unit)
+        if os.path.islink(wants_link):
+            candidates.insert(0, wants_link)
+        timer_link = self._host_join("etc", "systemd", "system", "timers.target.wants", unit)
+        if os.path.islink(timer_link):
+            candidates.insert(0, timer_link)
+        for candidate in candidates:
+            try:
+                if os.path.islink(candidate):
+                    resolved = os.path.realpath(candidate)
+                    if os.path.isfile(resolved):
+                        return resolved
+                elif os.path.isfile(candidate):
+                    return candidate
+            except OSError:
+                continue
+        return ""
+
+    def _systemd_unit_value(self, path: str, section: str, key: str) -> str:
+        if not path or not os.path.isfile(path):
+            return ""
+        current = ""
+        try:
+            text = _read_text(path)
+        except OSError:
+            return ""
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or line.startswith(";"):
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                current = line[1:-1].strip()
+                continue
+            if current != section or "=" not in line:
+                continue
+            name, value = line.split("=", 1)
+            if name.strip() == key:
+                return value.strip()
+        return ""
 
     def _smart_results(self) -> dict[str, Any]:
         now = time.time()

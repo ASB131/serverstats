@@ -17,6 +17,7 @@
         <a href="#network" data-page="network">Network</a>
         <a href="#drives" data-page="drives">Drives</a>
         <a href="#fans" data-page="fans">Fans</a>
+        <a href="#schedules" data-page="schedules">Schedules</a>
       </nav>
     </aside>
     <main>
@@ -864,6 +865,71 @@
             </div>
           </div>
           <div id="drives-list" class="drive-list"></div>
+        </section>
+      </div>
+
+      <div id="page-schedules" hidden>
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Overview</h2>
+              <p class="hint">Cron and systemd on the host (read-only) · refreshes every ~15s</p>
+            </div>
+          </div>
+          <div id="schedules-failed-banner" class="fans-status-banner ok" hidden></div>
+          <div id="schedules-overview-grid" class="info-grid"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Cron jobs</h2>
+              <p class="hint">User crontabs, /etc/crontab, and cron.d entries</p>
+            </div>
+          </div>
+          <div id="schedules-cron-empty" class="chips" hidden>No cron entries found (or not readable from the container)</div>
+          <div class="table-wrap"><table id="schedules-cron-table" class="compact-table schedules-table" hidden>
+            <thead><tr><th>Schedule</th><th>User</th><th>Command</th><th>Source</th></tr></thead>
+            <tbody id="schedules-cron-body"></tbody>
+          </table></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>systemd timers</h2>
+              <p class="hint">Enabled timers from timers.target (calendar from unit files)</p>
+            </div>
+          </div>
+          <div id="schedules-timers-empty" class="chips" hidden>No enabled timers found</div>
+          <div class="table-wrap"><table id="schedules-timers-table" class="compact-table schedules-table" hidden>
+            <thead><tr><th>Timer</th><th>Schedule</th><th>Triggers</th><th>State</th></tr></thead>
+            <tbody id="schedules-timers-body"></tbody>
+          </table></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Enabled services</h2>
+              <p class="hint">Boot-enabled units from multi-user.target · pinned rows listed first</p>
+            </div>
+          </div>
+          <div id="schedules-services-empty" class="chips" hidden>No enabled services found</div>
+          <div class="table-wrap"><table id="schedules-services-table" class="compact-table schedules-table" hidden>
+            <thead><tr><th>Service</th><th>Description</th><th>Active</th></tr></thead>
+            <tbody id="schedules-services-body"></tbody>
+          </table></div>
+        </section>
+
+        <section class="panel" id="schedules-periodic-panel" hidden>
+          <div class="panel-head">
+            <div>
+              <h2>cron.{daily,hourly,…}</h2>
+              <p class="hint">Scripts invoked by periodic cron (names only)</p>
+            </div>
+          </div>
+          <div id="schedules-periodic" class="chips"></div>
         </section>
       </div>
 
