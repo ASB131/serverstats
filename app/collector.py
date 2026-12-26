@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -87,6 +88,7 @@ PINNED_SYSTEMD_UNITS = frozenset(
 
 _CRON_ENV_LINE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PWM_REF = re.compile(r"^hwmon\d+/pwm\d+$", re.IGNORECASE)
+_SYSFS_PWM_WRITE = re.compile(r"^/sys/class/hwmon/hwmon\d+/pwm\d+(_enable)?$", re.IGNORECASE)
 
 _CRON_DOW_NAMES = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 
@@ -1877,9 +1879,23 @@ class Collector:
         except (OSError, ValueError):
             return None
 
-    def _write_sysfs_int(self, path: str, value: int) -> None:
-        with open(path, "w", encoding="ascii") as handle:
-            handle.write(str(int(value)))
+    def _write_host_sysfs_int(self, sysfs_path: str, value: int) -> None:
+        path = sysfs_path if sysfs_path.startswith("/sys/") else f"/sys/{sysfs_path.lstrip('/')}"
+        if not _SYSFS_PWM_WRITE.match(path):
+            raise ValueError("invalid sysfs path")
+        nsenter = shutil.which("nsenter")
+        if not nsenter:
+            raise OSError(errno.EROFS, "nsenter not available")
+        proc = subprocess.run(
+            [nsenter, "-t", "1", "-m", "--", "sh", "-c", f"printf '%s' '{int(value)}' > '{path}'"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            errors="replace",
+        )
+        if proc.returncode != 0:
+            message = (proc.stderr or proc.stdout or "sysfs write failed").strip()
+            raise OSError(errno.EIO, message)
 
     def set_fan_pwm(
         self,
@@ -1905,11 +1921,13 @@ class Collector:
                 raise ValueError("duty or duty_raw required")
             duty_raw = int(round((int(duty_pct) / 100.0) * 255))
         duty_raw = max(0, min(255, int(duty_raw)))
-        if enable is not None:
-            self._write_sysfs_int(enable_path, enable)
+        host_pwm = f"/sys/class/hwmon/{chip}/{attr}"
+        host_enable = f"{host_pwm}_enable"
+        if enable is not None and os.path.exists(enable_path):
+            self._write_host_sysfs_int(host_enable, enable)
         elif os.path.exists(enable_path):
-            self._write_sysfs_int(enable_path, 1)
-        self._write_sysfs_int(pwm_path, duty_raw)
+            self._write_host_sysfs_int(host_enable, 1)
+        self._write_host_sysfs_int(host_pwm, duty_raw)
         return {
             "pwm": pwm_ref,
             "duty_raw": duty_raw,
