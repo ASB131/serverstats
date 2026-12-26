@@ -970,7 +970,7 @@
 
       <section class="fan-modal-section">
         <h3>Fancontrol curve</h3>
-        <p class="fan-modal-note">Values are read from <code>/etc/fancontrol</code>. Save writes that file, backs it up, and restarts <code>fancontrol</code>. PWM ramps linearly between min and max temp every <span id="fan-modal-interval">—</span>s.</p>
+        <p class="fan-modal-note">Values come from <code>/etc/fancontrol</code>. Save backs up the file and restarts <code>fancontrol</code>. Loop runs every <span id="fan-modal-interval">—</span>s (global <code>INTERVAL</code>).</p>
         <form id="fancontrol-form" class="fancontrol-form">
           <label>MINTEMP °C<input type="number" name="mintemp" min="0" max="150" step="1" required /></label>
           <label>MAXTEMP °C<input type="number" name="maxtemp" min="0" max="150" step="1" required /></label>
@@ -978,7 +978,9 @@
           <label>MAXPWM (0–255)<input type="number" name="maxpwm" min="0" max="255" step="1" required /></label>
           <label>MINSTART<input type="number" name="minstart" min="0" max="255" step="1" required /></label>
           <label>MINSTOP<input type="number" name="minstop" min="0" max="255" step="1" required /></label>
+          <label class="fancontrol-form-wide">AVERAGE (samples)<input type="number" name="average" min="1" max="120" step="1" required /></label>
         </form>
+        <p class="fan-modal-note fan-modal-note-tight"><strong>AVERAGE</strong> smooths the temp fancontrol sees over the last N readings (default 1). Rough delay ≈ N × INTERVAL — e.g. 6 × 10s ≈ 1 minute before a spike fully affects PWM. It does not replace a water temp sensor; use the sensor that tracks your loop if you have one.</p>
         <div class="modal-actions">
           <button type="submit" form="fancontrol-form" class="btn primary" id="fan-modal-save">Save fancontrol</button>
         </div>

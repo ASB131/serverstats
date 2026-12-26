@@ -351,6 +351,7 @@ class FancontrolChannelUpdate(BaseModel):
     minstop: int | None = Field(default=None, ge=0, le=255)
     minpwm: int | None = Field(default=None, ge=0, le=255)
     maxpwm: int | None = Field(default=None, ge=0, le=255)
+    average: int | None = Field(default=None, ge=1, le=120)
 
     @model_validator(mode="after")
     def require_fields(self) -> FancontrolChannelUpdate:
@@ -363,6 +364,7 @@ class FancontrolChannelUpdate(BaseModel):
                 self.minstop,
                 self.minpwm,
                 self.maxpwm,
+                self.average,
             )
         ):
             raise ValueError("at least one fancontrol field is required")
@@ -372,7 +374,7 @@ class FancontrolChannelUpdate(BaseModel):
 @app.post("/api/fans/fancontrol")
 async def fancontrol_update(body: FancontrolChannelUpdate) -> dict[str, Any]:
     updates: dict[str, int] = {}
-    for key in ("mintemp", "maxtemp", "minstart", "minstop", "minpwm", "maxpwm"):
+    for key in ("mintemp", "maxtemp", "minstart", "minstop", "minpwm", "maxpwm", "average"):
         value = getattr(body, key)
         if value is not None:
             updates[key] = value

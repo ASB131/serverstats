@@ -456,6 +456,8 @@ th.sortable.sorted.asc::after { content: " ↑"; }
   border-radius: 8px;
   color: var(--text);
 }
+.fancontrol-form-wide { grid-column: 1 / -1; }
+.fan-modal-note-tight { margin-top: -4px; margin-bottom: 12px; }
 .modal-actions {
   display: flex;
   flex-wrap: wrap;

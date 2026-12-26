@@ -97,6 +97,7 @@ _FANCONTROL_TUNABLE = (
     ("minstop", "MINSTOP"),
     ("minpwm", "MINPWM"),
     ("maxpwm", "MAXPWM"),
+    ("average", "AVERAGE"),
 )
 
 _CRON_DOW_NAMES = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
@@ -1680,6 +1681,7 @@ class Collector:
             "MINSTOP",
             "MINPWM",
             "MAXPWM",
+            "AVERAGE",
         }
         for line in text.splitlines():
             line = line.strip()
@@ -1835,8 +1837,11 @@ class Collector:
                 ("minstop", "MINSTOP"),
                 ("minpwm", "MINPWM"),
                 ("maxpwm", "MAXPWM"),
+                ("average", "AVERAGE"),
             ):
                 channel[src] = _map_int(maps.get(key) or {}, pwm_ref)
+            if channel.get("average") is None:
+                channel["average"] = 1
             channel["fan_number"] = _fan_pwm_number(fan_ref, "fan")
             channel["pwm_number"] = _fan_pwm_number(pwm_ref, "pwm")
             channel["temp_source_summary"] = self._fan_temp_source_summary(
@@ -2018,23 +2023,36 @@ class Collector:
         for pwm_field in ("minpwm", "maxpwm", "minstart", "minstop"):
             if pwm_field in filtered and not 0 <= filtered[pwm_field] <= 255:
                 raise ValueError(f"{pwm_field} must be between 0 and 255")
+        if "average" in filtered:
+            if filtered["average"] < 1 or filtered["average"] > 120:
+                raise ValueError("AVERAGE must be between 1 and 120")
 
         key_to_field = {map_key: name for name, map_key in _FANCONTROL_TUNABLE}
         text = _read_text(config_path).replace("\r\n", "\n").replace("\r", "\n")
         lines = text.splitlines()
         out_lines: list[str] = []
+        present_map_keys: set[str] = set()
         for line in lines:
             stripped = line.strip()
             if not stripped or "=" not in stripped:
                 out_lines.append(line)
                 continue
             map_key = stripped.split("=", 1)[0].strip()
+            present_map_keys.add(map_key)
             field = key_to_field.get(map_key)
             if field and field in filtered:
                 out_lines.append(_fancontrol_set_map_value(stripped, pwm_ref, filtered[field]))
             else:
                 out_lines.append(line)
+        append_lines: list[str] = []
+        for name, map_key in _FANCONTROL_TUNABLE:
+            if name in filtered and map_key not in present_map_keys:
+                append_lines.append(_fancontrol_set_map_value(f"{map_key}=", pwm_ref, filtered[name]))
         new_text = "\n".join(out_lines)
+        if append_lines:
+            if new_text:
+                new_text += "\n"
+            new_text += "\n".join(append_lines)
         if text.endswith("\n"):
             new_text += "\n"
         backup = self._write_host_etc_fancontrol(new_text)

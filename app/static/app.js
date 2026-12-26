@@ -1465,7 +1465,7 @@ function fanChannelTitle(channel) {
 function fillFancontrolForm(channel) {
   const form = document.getElementById("fancontrol-form");
   if (!form) return;
-  const fields = ["mintemp", "maxtemp", "minpwm", "maxpwm", "minstart", "minstop"];
+  const fields = ["mintemp", "maxtemp", "minpwm", "maxpwm", "minstart", "minstop", "average"];
   for (const name of fields) {
     const input = form.elements.namedItem(name);
     if (!input || channel[name] == null) continue;
@@ -1495,7 +1495,7 @@ async function saveFancontrolSettings(event) {
   if (!channel?.pwm) return;
   const form = event.target;
   const body = { pwm: channel.pwm };
-  for (const name of ["mintemp", "maxtemp", "minpwm", "maxpwm", "minstart", "minstop"]) {
+  for (const name of ["mintemp", "maxtemp", "minpwm", "maxpwm", "minstart", "minstop", "average"]) {
     const input = form.elements.namedItem(name);
     if (!input || input.value === "") continue;
     body[name] = Number(input.value);
