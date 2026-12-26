@@ -13,7 +13,13 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.collector import Collector
-from app.config import DISK_USAGE_INTERVAL, HISTORY_FLUSH_SECONDS, SAMPLE_INTERVAL
+from app.config import (
+    DISK_USAGE_INTERVAL,
+    HISTORY_FLUSH_SECONDS,
+    IDLE_DB_SYNC_INTERVAL,
+    IDLE_SAMPLE_INTERVAL,
+    SAMPLE_INTERVAL,
+)
 from app import db
 
 
@@ -66,10 +72,145 @@ pending_samples: list[dict[str, Any]] = []
 pending_lock = asyncio.Lock()
 
 
+def append_sparklines(system: dict[str, Any]) -> None:
+    cpu = system.get("cpu") or {}
+    memory = system.get("memory") or {}
+    paging = memory.get("paging") or {}
+    pressure = memory.get("pressure") or {}
+    network = system.get("network") or {}
+    live_points.append(
+        {
+            "ts": system["ts"],
+            "cpu_pct": system["cpu_pct"],
+            "cpu_freq_mhz": cpu.get("freq_mhz"),
+            "cpu_temp": cpu.get("package_temp"),
+            "mem_used": system["mem_used"],
+            "mem_total": system["mem_total"],
+            "net_rx_bps": system["net_rx_bps"],
+            "net_tx_bps": system["net_tx_bps"],
+            "disk_read_bps": system["disk_read_bps"],
+            "disk_write_bps": system["disk_write_bps"],
+            "disks": system["disks"],
+        }
+    )
+    ram_live_points.append(
+        {
+            "ts": system["ts"],
+            "mem_used": system["mem_used"],
+            "mem_total": system["mem_total"],
+            "mem_available": system["mem_available"],
+            "mem_cached": memory.get("cache"),
+            "swap_used": system["swap_used"],
+            "swap_total": system["swap_total"],
+            "page_in_bps": paging.get("page_in_bps"),
+            "page_out_bps": paging.get("page_out_bps"),
+            "swap_in_bps": paging.get("swap_in_bps"),
+            "swap_out_bps": paging.get("swap_out_bps"),
+            "faults_ps": paging.get("faults_ps"),
+            "maj_faults_ps": paging.get("maj_faults_ps"),
+            "pressure_some": (pressure.get("some") or {}).get("avg10"),
+            "pressure_full": (pressure.get("full") or {}).get("avg10"),
+        }
+    )
+    net_live_points.append(
+        {
+            "ts": system["ts"],
+            "net_rx_bps": system["net_rx_bps"],
+            "net_tx_bps": system["net_tx_bps"],
+            "rx_pps": network.get("rx_pps"),
+            "tx_pps": network.get("tx_pps"),
+            "err_ps": network.get("err_ps"),
+            "drop_ps": network.get("drop_ps"),
+        }
+    )
+    drive_live_points.append(
+        {
+            "ts": system["ts"],
+            "disk_read_bps": system["disk_read_bps"],
+            "disk_write_bps": system["disk_write_bps"],
+            "disks": [
+                {
+                    "name": disk.get("name"),
+                    "label": disk.get("label"),
+                    "read_bps": disk.get("read_bps"),
+                    "write_bps": disk.get("write_bps"),
+                    "util_pct": disk.get("util_pct"),
+                }
+                for disk in system.get("disks") or []
+            ],
+        }
+    )
+    cpu_live_points.append(
+        {
+            "ts": system["ts"],
+            "cpu_pct": system["cpu_pct"],
+            "cpu_freq_mhz": cpu.get("freq_mhz"),
+            "cpu_temp": cpu.get("package_temp"),
+            "cores": [
+                {
+                    "id": core.get("id"),
+                    "core_id": core.get("core_id"),
+                    "usage_pct": core.get("usage_pct"),
+                    "freq_mhz": core.get("freq_mhz"),
+                    "temp_c": core.get("temp_c"),
+                }
+                for core in (cpu.get("cores") or [])
+            ],
+        }
+    )
+
+
+def metrics_history_row(system: dict[str, Any], *, detailed: bool) -> dict[str, Any]:
+    memory = system.get("memory") or {}
+    paging = memory.get("paging") or {}
+    pressure = memory.get("pressure") or {}
+    row: dict[str, Any] = {
+        "ts": system["ts"],
+        "cpu_pct": system["cpu_pct"],
+        "mem_used": system["mem_used"],
+        "mem_total": system["mem_total"],
+        "swap_used": system["swap_used"],
+        "swap_total": system["swap_total"],
+        "mem_available": system["mem_available"],
+        "mem_cached": memory.get("cache"),
+        "mem_buffers": memory.get("buffers"),
+        "page_in_bps": paging.get("page_in_bps"),
+        "page_out_bps": paging.get("page_out_bps"),
+        "swap_in_bps": paging.get("swap_in_bps"),
+        "swap_out_bps": paging.get("swap_out_bps"),
+        "maj_faults_ps": paging.get("maj_faults_ps"),
+        "pressure_some": (pressure.get("some") or {}).get("avg10"),
+        "pressure_full": (pressure.get("full") or {}).get("avg10"),
+        "load1": system["load1"],
+        "net_rx_bps": system["net_rx_bps"],
+        "net_tx_bps": system["net_tx_bps"],
+        "disk_read_bps": system["disk_read_bps"],
+        "disk_write_bps": system["disk_write_bps"],
+        "cpu_freq_mhz": (system.get("cpu") or {}).get("freq_mhz"),
+        "cores": [],
+        "disks": [],
+        "temps": [],
+        "interfaces": [],
+    }
+    if detailed:
+        row["cpu_freq_mhz"] = (system.get("cpu") or {}).get("freq_mhz")
+        row["cores"] = (system.get("cpu") or {}).get("cores") or []
+        row["disks"] = system["disks"]
+        row["temps"] = system["temps"]
+        row["interfaces"] = [
+            iface
+            for iface in system["interfaces"]
+            if iface["name"] != "lo" and not iface["name"].startswith("veth")
+        ]
+    return row
+
+
 async def sampler_loop() -> None:
     last_usage = 0.0
     last_flush = time.time()
     last_prune = 0.0
+    last_idle_sample = 0.0
+    last_idle_db = 0.0
     # Prime CPU/disk/net deltas so the first live sample is meaningful.
     collector.sample_system()
     collector.processes()
@@ -78,155 +219,42 @@ async def sampler_loop() -> None:
     while True:
         started = time.time()
         watching = hub.watching()
-        system = await asyncio.to_thread(collector.sample_system)
-        processes = await asyncio.to_thread(collector.processes) if watching else []
-        connections = await asyncio.to_thread(collector.connections) if watching else []
-        containers = await asyncio.to_thread(collector.containers) if watching else latest.get("containers", [])
 
-        if watching and (started - last_usage >= DISK_USAGE_INTERVAL or not collector.disk_usage):
-            await asyncio.to_thread(collector.refresh_disk_usage)
-            last_usage = started
-
-        await sync_speedtest(system)
-        await sync_smart(system)
-
-        disks = [dict(disk) for disk in system.get("disks") or []]
-        collector.filesystems_for_disks(disks, collector.disk_usage)
-        collector.smarts_for_disks(disks, (system.get("smart") or {}).get("latest") or [])
-        snapshot = {
-            **system,
-            "disks": disks,
-            "disk_usage": collector.disk_usage,
-            "processes": processes,
-            "connections": connections,
-            "containers": containers,
-            "watching": watching,
-        }
-        latest.clear()
-        latest.update(snapshot)
-        cpu = system.get("cpu") or {}
-        memory = system.get("memory") or {}
-        paging = memory.get("paging") or {}
-        pressure = memory.get("pressure") or {}
-        live_points.append(
-            {
-                "ts": system["ts"],
-                "cpu_pct": system["cpu_pct"],
-                "cpu_freq_mhz": cpu.get("freq_mhz"),
-                "cpu_temp": cpu.get("package_temp"),
-                "mem_used": system["mem_used"],
-                "mem_total": system["mem_total"],
-                "net_rx_bps": system["net_rx_bps"],
-                "net_tx_bps": system["net_tx_bps"],
-                "disk_read_bps": system["disk_read_bps"],
-                "disk_write_bps": system["disk_write_bps"],
-                "disks": system["disks"],
-            }
-        )
-        ram_live_points.append(
-            {
-                "ts": system["ts"],
-                "mem_used": system["mem_used"],
-                "mem_total": system["mem_total"],
-                "mem_available": system["mem_available"],
-                "mem_cached": memory.get("cache"),
-                "swap_used": system["swap_used"],
-                "swap_total": system["swap_total"],
-                "page_in_bps": paging.get("page_in_bps"),
-                "page_out_bps": paging.get("page_out_bps"),
-                "swap_in_bps": paging.get("swap_in_bps"),
-                "swap_out_bps": paging.get("swap_out_bps"),
-                "faults_ps": paging.get("faults_ps"),
-                "maj_faults_ps": paging.get("maj_faults_ps"),
-                "pressure_some": (pressure.get("some") or {}).get("avg10"),
-                "pressure_full": (pressure.get("full") or {}).get("avg10"),
-            }
-        )
-        network = system.get("network") or {}
-        net_live_points.append(
-            {
-                "ts": system["ts"],
-                "net_rx_bps": system["net_rx_bps"],
-                "net_tx_bps": system["net_tx_bps"],
-                "rx_pps": network.get("rx_pps"),
-                "tx_pps": network.get("tx_pps"),
-                "err_ps": network.get("err_ps"),
-                "drop_ps": network.get("drop_ps"),
-            }
-        )
-        drive_live_points.append(
-            {
-                "ts": system["ts"],
-                "disk_read_bps": system["disk_read_bps"],
-                "disk_write_bps": system["disk_write_bps"],
-                "disks": [
-                    {
-                        "name": disk.get("name"),
-                        "label": disk.get("label"),
-                        "read_bps": disk.get("read_bps"),
-                        "write_bps": disk.get("write_bps"),
-                        "util_pct": disk.get("util_pct"),
-                    }
-                    for disk in system.get("disks") or []
-                ],
-            }
-        )
-        cpu_live_points.append(
-            {
-                "ts": system["ts"],
-                "cpu_pct": system["cpu_pct"],
-                "cpu_freq_mhz": cpu.get("freq_mhz"),
-                "cpu_temp": cpu.get("package_temp"),
-                "cores": [
-                    {
-                        "id": core.get("id"),
-                        "core_id": core.get("core_id"),
-                        "usage_pct": core.get("usage_pct"),
-                        "freq_mhz": core.get("freq_mhz"),
-                        "temp_c": core.get("temp_c"),
-                    }
-                    for core in (cpu.get("cores") or [])
-                ],
-            }
-        )
-
-        async with pending_lock:
-            pending_samples.append(
-                {
-                    "ts": system["ts"],
-                    "cpu_pct": system["cpu_pct"],
-                    "mem_used": system["mem_used"],
-                    "mem_total": system["mem_total"],
-                    "swap_used": system["swap_used"],
-                    "swap_total": system["swap_total"],
-                    "mem_available": system["mem_available"],
-                    "mem_cached": memory.get("cache"),
-                    "mem_buffers": memory.get("buffers"),
-                    "page_in_bps": paging.get("page_in_bps"),
-                    "page_out_bps": paging.get("page_out_bps"),
-                    "swap_in_bps": paging.get("swap_in_bps"),
-                    "swap_out_bps": paging.get("swap_out_bps"),
-                    "maj_faults_ps": paging.get("maj_faults_ps"),
-                    "pressure_some": (pressure.get("some") or {}).get("avg10"),
-                    "pressure_full": (pressure.get("full") or {}).get("avg10"),
-                    "load1": system["load1"],
-                    "net_rx_bps": system["net_rx_bps"],
-                    "net_tx_bps": system["net_tx_bps"],
-                    "disk_read_bps": system["disk_read_bps"],
-                    "disk_write_bps": system["disk_write_bps"],
-                    "cpu_freq_mhz": (system.get("cpu") or {}).get("freq_mhz"),
-                    "cores": (system.get("cpu") or {}).get("cores") or [],
-                    "disks": system["disks"],
-                    "temps": system["temps"],
-                    "interfaces": [
-                        iface
-                        for iface in system["interfaces"]
-                        if iface["name"] != "lo" and not iface["name"].startswith("veth")
-                    ],
-                }
-            )
+        if not watching and started - last_idle_sample < IDLE_SAMPLE_INTERVAL:
+            elapsed = time.time() - started
+            await asyncio.sleep(max(0.05, 1.0 - elapsed))
+            continue
 
         if watching:
+            system = await asyncio.to_thread(collector.sample_system)
+            processes = await asyncio.to_thread(collector.processes)
+            connections = await asyncio.to_thread(collector.connections)
+            containers = await asyncio.to_thread(collector.containers)
+
+            if started - last_usage >= DISK_USAGE_INTERVAL or not collector.disk_usage:
+                await asyncio.to_thread(collector.refresh_disk_usage)
+                last_usage = started
+
+            await sync_speedtest(system)
+            await sync_smart(system)
+
+            disks = [dict(disk) for disk in system.get("disks") or []]
+            collector.filesystems_for_disks(disks, collector.disk_usage)
+            collector.smarts_for_disks(disks, (system.get("smart") or {}).get("latest") or [])
+            snapshot = {
+                **system,
+                "disks": disks,
+                "disk_usage": collector.disk_usage,
+                "processes": processes,
+                "connections": connections,
+                "containers": containers,
+                "watching": True,
+            }
+            latest.clear()
+            latest.update(snapshot)
+            append_sparklines(system)
+            async with pending_lock:
+                pending_samples.append(metrics_history_row(system, detailed=True))
             await hub.broadcast(
                 {
                     "type": "live",
@@ -238,6 +266,44 @@ async def sampler_loop() -> None:
                     "drive_sparklines": list(drive_live_points),
                 }
             )
+            sleep_for = SAMPLE_INTERVAL
+        else:
+            last_idle_sample = started
+            system = await asyncio.to_thread(collector.sample_system_idle)
+            prev = dict(latest) if latest else {}
+            do_idle_db = started - last_idle_db >= IDLE_DB_SYNC_INTERVAL
+            if do_idle_db:
+                await asyncio.to_thread(collector.enrich_system_for_db_sync, system)
+                await sync_speedtest(system)
+                await sync_smart(system)
+                last_idle_db = started
+            else:
+                system["smart"] = prev.get("smart") or system.get("smart") or {"path": "", "latest": []}
+                network = dict(system.get("network") or {})
+                prev_net = prev.get("network") or {}
+                if "speedtest" in prev_net:
+                    network["speedtest"] = prev_net["speedtest"]
+                system["network"] = network
+
+            disks = [dict(disk) for disk in system.get("disks") or []]
+            collector.filesystems_for_disks(disks, collector.disk_usage)
+            collector.smarts_for_disks(disks, (system.get("smart") or {}).get("latest") or [])
+            snapshot = {
+                **system,
+                "disks": disks,
+                "disk_usage": collector.disk_usage or prev.get("disk_usage") or [],
+                "processes": [],
+                "connections": [],
+                "containers": prev.get("containers") or [],
+                "fans": prev.get("fans") or {},
+                "automation": prev.get("automation") or {},
+                "watching": False,
+            }
+            latest.clear()
+            latest.update(snapshot)
+            async with pending_lock:
+                pending_samples.append(metrics_history_row(system, detailed=False))
+            sleep_for = 1.0
 
         if time.time() - last_flush >= HISTORY_FLUSH_SECONDS:
             await flush_history()
@@ -247,7 +313,7 @@ async def sampler_loop() -> None:
             last_prune = time.time()
 
         elapsed = time.time() - started
-        await asyncio.sleep(max(0.05, SAMPLE_INTERVAL - elapsed))
+        await asyncio.sleep(max(0.05, sleep_for - elapsed))
 
 
 async def sync_smart(system: dict[str, Any]) -> None:

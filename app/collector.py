@@ -374,6 +374,72 @@ class Collector:
             "automation": self._automation(),
         }
 
+    def sample_system_idle(self) -> dict[str, Any]:
+        """Lightweight metrics for history deltas when no dashboard client is connected."""
+        now = time.time()
+        cpu_pct = self._cpu_percent()
+        mem = self._memory()
+        load1, load5, load15 = self._loadavg()
+        disks = self._disk_io(now)
+        interfaces = self._net_io(now)
+        physical_ifaces = [iface for iface in interfaces if iface["physical"]]
+        net_rx = sum(iface["rx_bps"] for iface in physical_ifaces) or sum(
+            iface["rx_bps"] for iface in interfaces if iface["name"] != "lo"
+        )
+        net_tx = sum(iface["tx_bps"] for iface in physical_ifaces) or sum(
+            iface["tx_bps"] for iface in interfaces if iface["name"] != "lo"
+        )
+        disk_read = sum(disk["read_bps"] for disk in disks)
+        disk_write = sum(disk["write_bps"] for disk in disks)
+        physical = physical_ifaces or [
+            iface for iface in interfaces if iface["name"] != "lo" and not iface["name"].startswith("veth")
+        ]
+        return {
+            "ts": now,
+            "hostname": self.hostname(),
+            "uptime": self.uptime_seconds(),
+            "cpu_pct": cpu_pct,
+            "cpu_count": self.ncpu,
+            "cpu": {
+                "usage_pct": cpu_pct,
+                "load1": load1,
+                "load5": load5,
+                "load15": load15,
+                "cores": [],
+            },
+            "load1": load1,
+            "load5": load5,
+            "load15": load15,
+            "mem_used": mem["used"],
+            "mem_total": mem["total"],
+            "mem_available": mem["available"],
+            "swap_used": mem["swap_used"],
+            "swap_total": mem["swap_total"],
+            "memory": mem,
+            "temps": [],
+            "disks": disks,
+            "disk_read_bps": disk_read,
+            "disk_write_bps": disk_write,
+            "interfaces": interfaces,
+            "network": {
+                "rx_pps": sum(float(iface.get("rx_pps") or 0) for iface in physical),
+                "tx_pps": sum(float(iface.get("tx_pps") or 0) for iface in physical),
+                "err_ps": sum(float(iface.get("err_ps") or 0) for iface in physical),
+                "drop_ps": sum(float(iface.get("drop_ps") or 0) for iface in physical),
+            },
+            "net_rx_bps": net_rx,
+            "net_tx_bps": net_tx,
+            "smart": {"path": "", "results": []},
+            "fans": {},
+            "automation": {},
+        }
+
+    def enrich_system_for_db_sync(self, system: dict[str, Any]) -> None:
+        network = dict(system.get("network") or {})
+        network["speedtest"] = self._speedtest_results()
+        system["network"] = network
+        system["smart"] = self._smart_results()
+
     def refresh_disk_usage(self) -> list[dict[str, Any]]:
         mounts = self._mounts()
         usage: list[dict[str, Any]] = []
