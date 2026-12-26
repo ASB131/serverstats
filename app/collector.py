@@ -101,6 +101,16 @@ def _map_int(mapping: dict[str, str], key: str) -> int | None:
         return None
 
 
+def _fan_pwm_number(ref: str, prefix: str) -> int | None:
+    match = re.search(rf"{prefix}(\d+)", ref or "", re.IGNORECASE)
+    if not match:
+        return None
+    try:
+        return int(match.group(1))
+    except ValueError:
+        return None
+
+
 def _pwm_enable_label(value: int | None) -> str:
     labels = {
         0: "off",
@@ -1672,8 +1682,38 @@ class Collector:
                 ("maxpwm", "MAXPWM"),
             ):
                 channel[src] = _map_int(maps.get(key) or {}, pwm_ref)
+            channel["fan_number"] = _fan_pwm_number(fan_ref, "fan")
+            channel["pwm_number"] = _fan_pwm_number(pwm_ref, "pwm")
+            channel["temp_source_summary"] = self._fan_temp_source_summary(
+                temp_chip, chip_name, temp_label
+            )
+            channel["drive_label"] = self._hwmon_disk_label(temp_chip) if chip_name == "drivetemp" else ""
             channels.append(channel)
         return channels
+
+    def _fan_temp_source_summary(self, temp_chip: str, temp_chip_name: str, temp_label: str) -> str:
+        known = {
+            "SYSTIN": "Motherboard case air (SYSTIN)",
+            "CPUTIN": "CPU socket (CPUTIN)",
+        }
+        if temp_label in known:
+            return known[temp_label]
+        if temp_chip_name == "drivetemp":
+            disk = self._hwmon_disk_label(temp_chip)
+            return f"Drive heat — {disk}" if disk else "Drive temperature (drivetemp)"
+        label = temp_label or "temperature"
+        return f"{label} ({temp_chip_name})" if temp_chip_name else label
+
+    def _hwmon_disk_label(self, chip: str) -> str:
+        if not chip:
+            return ""
+        base = os.path.join(HOST_SYS, "class", "hwmon", chip)
+        block = self._hwmon_block(base)
+        if not block:
+            return ""
+        labels = self._disk_labels()
+        name = labels.get(block) or block
+        return name if name == block else f"{name} · {block}"
 
     def _hwmon_name(self, chip: str, chips: list[dict[str, Any]]) -> str:
         for item in chips:

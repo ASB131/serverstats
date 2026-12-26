@@ -1377,48 +1377,117 @@ function fanTempBarPct(channel) {
   return Math.max(0, Math.min(100, ((temp - min) / (max - min)) * 100));
 }
 
+function fmtRpm(rpm) {
+  const value = Number(rpm);
+  if (!Number.isFinite(value)) return "—";
+  return Math.round(value).toLocaleString();
+}
+
+function fanSpinDuration(rpm) {
+  const value = Number(rpm) || 0;
+  if (value <= 0) return null;
+  return `${Math.max(0.12, Math.min(2.4, 1500 / value)).toFixed(3)}s`;
+}
+
+function pwm255ToPct(value) {
+  const raw = Number(value);
+  if (!Number.isFinite(raw)) return null;
+  return Math.round((raw / 255) * 100);
+}
+
+function fanChannelTitle(channel) {
+  if (channel.fan_number != null) return `Fan ${channel.fan_number}`;
+  return "Fan";
+}
+
+function fanChannelRole(channel) {
+  const parts = [];
+  if (channel.pwm_number != null) parts.push(`Motherboard PWM ${channel.pwm_number}`);
+  if (channel.temp_source_summary) parts.push(`follows ${channel.temp_source_summary}`);
+  return parts.join(" · ") || "Configured in fancontrol";
+}
+
+function fanSpinnerMarkup(rpm) {
+  const duration = fanSpinDuration(rpm);
+  const stopped = !duration;
+  const style = duration ? `style="--fan-duration: ${duration}"` : "";
+  return `<div class="fan-channel-spin${stopped ? " stopped" : ""}" aria-hidden="true">
+    <svg class="fan-icon" viewBox="0 0 64 64" ${style}>
+      <g class="fan-blades">
+        <path d="M32 10 C38 18, 42 24, 40 32 C32 30, 24 28, 32 10 Z" fill="currentColor" opacity="0.92"/>
+        <path d="M54 32 C46 38, 40 42, 32 40 C34 32, 36 24, 54 32 Z" fill="currentColor" opacity="0.92"/>
+        <path d="M32 54 C24 46, 20 40, 22 32 C30 34, 38 36, 32 54 Z" fill="currentColor" opacity="0.92"/>
+        <path d="M10 32 C18 26, 24 22, 32 24 C30 32, 28 40, 10 32 Z" fill="currentColor" opacity="0.92"/>
+      </g>
+      <circle cx="32" cy="32" r="5" fill="currentColor"/>
+    </svg>
+  </div>`;
+}
+
 function renderFanChannel(channel) {
-  const fanLabel = (channel.fan || "").split("/").pop() || "fan";
-  const pwmLabel = (channel.pwm || "").split("/").pop() || "pwm";
   const barPct = fanTempBarPct(channel);
-  const tempHint =
+  const rpm = channel.fan_rpm;
+  const pwmPct = channel.pwm_pct != null ? channel.pwm_pct : 0;
+  const mode =
+    channel.pwm_enable_label && channel.pwm_enable_label !== "—"
+      ? channel.pwm_enable_label
+      : "unknown";
+  const tempNow =
+    channel.temp_c != null ? `${Number(channel.temp_c).toFixed(1)}°C` : "—";
+  const curveText =
     channel.mintemp != null && channel.maxtemp != null
-      ? `${channel.mintemp}°C – ${channel.maxtemp}°C curve`
-      : "—";
-  return `<article class="fan-card">
-    <h3>${pwmLabel.toUpperCase()} · ${fanLabel} <small>${channel.chip_name || channel.chip || ""}</small></h3>
-    <div class="fan-columns">
-      <section class="fan-col">
-        <small class="fan-col-title">Fan</small>
-        ${renderDriveKvTable([
-          ["RPM", channel.fan_rpm != null ? String(channel.fan_rpm) : "—"],
-          ["Sensor", channel.fan || "—"],
-        ])}
-      </section>
-      <section class="fan-col">
-        <small class="fan-col-title">PWM</small>
-        ${renderDriveKvTable([
-          ["Duty", channel.pwm_pct != null ? `${channel.pwm_pct}%` : "—"],
-          ["Raw", channel.pwm_raw != null ? String(channel.pwm_raw) : "—"],
-          ["Mode", channel.pwm_enable_label || "—"],
-          ["Min PWM", channel.minpwm != null ? String(channel.minpwm) : "—"],
-          ["Max PWM", channel.maxpwm != null ? String(channel.maxpwm) : "—"],
-        ])}
-        <div class="usage-bar" title="PWM duty"><span style="width:${channel.pwm_pct != null ? channel.pwm_pct : 0}%"></span></div>
-      </section>
-      <section class="fan-col">
-        <small class="fan-col-title">Temperature source</small>
-        ${renderDriveKvTable([
-          ["Reading", channel.temp_c != null ? `${Number(channel.temp_c).toFixed(1)} °C` : "—"],
-          ["Label", channel.temp_label || "—"],
-          ["Source", `${channel.temp_chip_name || ""} ${channel.temp_sensor || ""}`.trim() || "—"],
-          ["Curve", tempHint],
-          ["Min start", channel.minstart != null ? String(channel.minstart) : "—"],
-          ["Min stop", channel.minstop != null ? String(channel.minstop) : "—"],
-        ])}
-        ${barPct != null ? `<div class="fan-temp-bar" title="Position on fancontrol curve"><span style="width:${barPct.toFixed(1)}%"></span></div>` : ""}
-      </section>
+      ? `Stays quieter below <strong>${channel.mintemp}°C</strong> and reaches full speed by <strong>${channel.maxtemp}°C</strong>.`
+      : "Temperature curve not set in config.";
+  const tempNowText = `Right now that sensor reads <strong>${tempNow}</strong>.`;
+  const notes = [];
+  if (channel.minstart != null) {
+    const pct = pwm255ToPct(channel.minstart);
+    notes.push(
+      `When spinning up, fancontrol pushes at least PWM <strong>${channel.minstart}</strong>${pct != null ? ` (~${pct}%)` : ""} so the fan catches reliably.`,
+    );
+  }
+  if (channel.minstop != null) {
+    const pct = pwm255ToPct(channel.minstop);
+    notes.push(
+      `It can coast down to PWM <strong>${channel.minstop}</strong>${pct != null ? ` (~${pct}%)` : ""} before stopping.`,
+    );
+  }
+  if (channel.minpwm != null && channel.maxpwm != null) {
+    notes.push(`Allowed PWM range: <strong>${channel.minpwm}</strong>–<strong>${channel.maxpwm}</strong> (out of 255).`);
+  }
+  const notesHtml = notes.length
+    ? `<div class="fan-channel-notes"><p>Fancontrol behaviour</p><ul>${notes.map((line) => `<li>${line}</li>`).join("")}</ul></div>`
+    : "";
+  const barHtml =
+    barPct != null && channel.mintemp != null && channel.maxtemp != null
+      ? `<div class="fan-temp-bar" title="Where this temperature sits on your curve"><span style="width:${barPct.toFixed(1)}%"></span></div>
+        <div class="fan-temp-scale"><span>${channel.mintemp}°C quiet</span><span>${channel.maxtemp}°C full</span></div>`
+      : "";
+  const tech = [channel.fan, channel.pwm, channel.temp_sensor].filter(Boolean).join(" · ");
+  return `<article class="fan-channel-card">
+    <div class="fan-channel-hero">
+      ${fanSpinnerMarkup(rpm)}
+      <div class="fan-channel-headline">
+        <h3>${fanChannelTitle(channel)}</h3>
+        <p class="fan-channel-role">${fanChannelRole(channel)}</p>
+        <p class="fan-channel-rpm"><strong>${fmtRpm(rpm)}</strong>revolutions per minute</p>
+      </div>
+      <div class="fan-channel-gauge">
+        <small>Fan power (PWM)</small>
+        <strong>${channel.pwm_pct != null ? `${channel.pwm_pct}%` : "—"}</strong>
+        <div class="usage-bar" title="PWM duty"><span style="width:${pwmPct}%"></span></div>
+        <span class="sub">${mode === "manual" ? "fancontrol is driving this" : mode}</span>
+      </div>
     </div>
+    <div class="fan-channel-body">
+      <section class="fan-channel-temp">
+        <p>${tempNowText}</p>
+        <p>${curveText}</p>
+        ${barHtml}
+      </section>
+      ${notesHtml}
+    </div>
+    <div class="fan-channel-tech" title="Sysfs references">${tech}</div>
   </article>`;
 }
 
