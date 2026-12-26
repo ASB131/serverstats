@@ -365,18 +365,23 @@ th.sortable.sorted.asc::after { content: " ↑"; }
 .fan-channel-spin {
   width: 72px;
   height: 72px;
-  color: var(--good);
   display: flex;
   align-items: center;
   justify-content: center;
 }
-.fan-channel-spin.stopped { color: var(--muted); }
-.fan-icon { width: 68px; height: 68px; display: block; }
-.fan-blades {
-  transform-origin: 32px 32px;
+.fan-blades-img {
+  display: block;
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
   animation: fan-rotate var(--fan-duration, 1s) linear infinite;
+  transform-origin: center center;
 }
-.fan-channel-spin.stopped .fan-blades { animation: none; }
+.fan-channel-spin.stopped .fan-blades-img {
+  animation: none;
+  opacity: 0.45;
+  filter: grayscale(0.3);
+}
 @keyframes fan-rotate {
   to { transform: rotate(360deg); }
 }
@@ -384,22 +389,10 @@ th.sortable.sorted.asc::after { content: " ↑"; }
   margin: 0 0 4px;
   font-size: 1.2rem;
 }
-.fan-channel-role {
-  margin: 0 0 8px;
+.fan-channel-meta {
+  margin: 4px 0 0;
   color: var(--muted);
-  font-size: 0.92rem;
-  line-height: 1.4;
-}
-.fan-channel-rpm {
-  margin: 0;
   font-size: 0.88rem;
-  color: var(--text);
-}
-.fan-channel-rpm strong {
-  font-size: 1.65rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  margin-right: 6px;
 }
 .fan-channel-gauge {
   min-width: 140px;
@@ -420,57 +413,80 @@ th.sortable.sorted.asc::after { content: " ↑"; }
   color: var(--muted);
 }
 .fan-channel-gauge .usage-bar { margin-top: 8px; height: 10px; }
-.fan-channel-body {
+.fan-channel-temp-row {
   margin-top: 14px;
   padding-top: 14px;
   border-top: 1px solid var(--line);
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
 }
-@media (max-width: 720px) {
-  .fan-channel-body { grid-template-columns: 1fr; }
+.fan-channel-temp-labels small {
+  display: block;
+  color: var(--muted);
+  margin-bottom: 2px;
 }
-.fan-channel-temp p {
-  margin: 0 0 8px;
-  font-size: 0.92rem;
-  line-height: 1.45;
+.fan-channel-temp-labels strong {
+  font-size: 0.95rem;
+  font-weight: 600;
 }
-.fan-channel-temp .fan-temp-bar { margin: 10px 0 6px; height: 10px; }
+.fan-temp-track-wrap { margin-top: 10px; }
+.fan-temp-track {
+  position: relative;
+  height: 12px;
+  background: #eef1f6;
+  border-radius: 999px;
+  overflow: visible;
+}
+.fan-temp-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #b8e6cf, #f5d88a);
+  pointer-events: none;
+}
+.fan-temp-setpoint {
+  position: absolute;
+  top: -4px;
+  width: 3px;
+  height: 20px;
+  background: #8c9097;
+  border-radius: 2px;
+  z-index: 2;
+}
+.fan-temp-setpoint-min { left: 0; }
+.fan-temp-setpoint-max { right: 0; }
+.fan-temp-now {
+  position: absolute;
+  top: -6px;
+  width: 14px;
+  height: 14px;
+  margin-left: -7px;
+  background: #845adf;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  z-index: 3;
+}
 .fan-temp-scale {
   display: flex;
   justify-content: space-between;
-  font-size: 0.76rem;
+  align-items: center;
+  margin-top: 8px;
+  font-size: 0.78rem;
   color: var(--muted);
 }
-.fan-channel-notes {
-  font-size: 0.86rem;
-  color: var(--muted);
-  line-height: 1.45;
+.fan-temp-scale em {
+  font-style: normal;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-left: 3px;
+  opacity: 0.85;
 }
-.fan-channel-notes ul {
-  margin: 8px 0 0;
-  padding-left: 18px;
-}
-.fan-channel-tech {
-  margin-top: 10px;
-  font-size: 0.72rem;
-  color: var(--muted);
-  font-family: ui-monospace, monospace;
-  word-break: break-all;
-}
-.fan-temp-bar {
-  height: 8px;
-  border-radius: 999px;
-  background: #eef1f6;
-  position: relative;
-  overflow: hidden;
-}
-.fan-temp-bar > span {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #26bf94, #f5b849, #e6533c);
+.fan-temp-now-label {
+  color: var(--text);
+  font-weight: 600;
+  font-size: 0.9rem;
 }
 .fan-chip-list { display: flex; flex-direction: column; gap: 12px; }
 .fan-chip-card {
