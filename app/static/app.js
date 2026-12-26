@@ -1385,31 +1385,82 @@ function fanTempSensorLabel(channel) {
   return channel.temp_source_summary || channel.temp_label || "Temperature sensor";
 }
 
-function fanSpinnerMarkup(rpm) {
-  const duration = fanSpinDuration(rpm);
-  const stopped = !duration;
-  const style = duration ? ` style="--fan-duration: ${duration}"` : "";
-  return `<div class="fan-channel-spin${stopped ? " stopped" : ""}" aria-hidden="true">
-    <img class="fan-blades-img" src="/static/fan-icon.png?v=2" width="96" height="96" alt=""${style} />
-  </div>`;
+const FAN_ICON_SRC = "/static/fan-icon.png?v=3";
+
+function fanChannelKey(channel) {
+  return channel.pwm || `fan-${channel.fan_number ?? "?"}`;
 }
 
-function renderFanChannel(channel) {
+function updateFanSpin(spin, rpm) {
+  const duration = fanSpinDuration(rpm);
+  const prev = Number(spin.dataset.rpm);
+  const next = Number(rpm) || 0;
+  if (duration) {
+    spin.classList.remove("stopped");
+    if (!Number.isFinite(prev) || Math.abs(prev - next) >= 30) {
+      spin.style.setProperty("--fan-duration", duration);
+      spin.dataset.rpm = String(next);
+    }
+  } else {
+    spin.classList.add("stopped");
+    spin.dataset.rpm = "0";
+  }
+}
+
+function applyFanChannelData(card, channel) {
   const temp = channel.temp_c != null ? `${Number(channel.temp_c).toFixed(1)} °C` : "—";
   const fanNumber = channel.fan_number != null ? String(channel.fan_number) : "—";
-  const pwmDuty = channel.pwm_pct != null ? `${channel.pwm_pct}%` : "—";
-  return `<article class="fan-channel-card">
-    <div class="fan-channel-layout">
-      ${fanSpinnerMarkup(channel.fan_rpm)}
-      <dl class="fan-channel-stats">
-        <div><dt>Fan number</dt><dd>${fanNumber}</dd></div>
-        <div><dt>Temperature sensor</dt><dd>${fanTempSensorLabel(channel)}</dd></div>
-        <div><dt>RPM</dt><dd>${fmtRpm(channel.fan_rpm)}</dd></div>
-        <div><dt>PWM duty</dt><dd>${pwmDuty}</dd></div>
-        <div><dt>Temperature</dt><dd>${temp}</dd></div>
-      </dl>
+  const pwmPct = channel.pwm_pct != null ? channel.pwm_pct : 0;
+  const pwmLabel = channel.pwm_pct != null ? `${channel.pwm_pct}%` : "—";
+  updateFanSpin(card.querySelector(".fan-channel-spin"), channel.fan_rpm);
+  card.querySelector('[data-field="fan-number"]').textContent = fanNumber;
+  card.querySelector('[data-field="temp-sensor"]').textContent = fanTempSensorLabel(channel);
+  card.querySelector('[data-field="rpm"]').textContent = fmtRpm(channel.fan_rpm);
+  card.querySelector('[data-field="pwm-label"]').textContent = pwmLabel;
+  card.querySelector('[data-field="pwm-bar"]').style.width = `${Math.max(0, Math.min(100, pwmPct))}%`;
+  card.querySelector('[data-field="temperature"]').textContent = temp;
+}
+
+function buildFanChannelElement(channel) {
+  const article = document.createElement("article");
+  article.className = "fan-channel-card";
+  article.dataset.fanChannel = fanChannelKey(channel);
+  article.innerHTML = `<div class="fan-channel-layout">
+    <div class="fan-channel-spin stopped" aria-hidden="true" data-rpm="0">
+      <img class="fan-blades-img" src="${FAN_ICON_SRC}" width="96" height="96" alt="" />
     </div>
-  </article>`;
+    <dl class="fan-channel-stats">
+      <div><dt>Fan number</dt><dd data-field="fan-number">—</dd></div>
+      <div><dt>Temperature sensor</dt><dd data-field="temp-sensor">—</dd></div>
+      <div><dt>RPM</dt><dd data-field="rpm">—</dd></div>
+      <div class="fan-pwm-duty"><dt>PWM duty</dt><dd><div class="fan-pwm-meter"><div class="usage-bar"><span data-field="pwm-bar"></span></div><strong data-field="pwm-label">—</strong></div></dd></div>
+      <div><dt>Temperature</dt><dd data-field="temperature">—</dd></div>
+    </dl>
+  </div>`;
+  applyFanChannelData(article, channel);
+  return article;
+}
+
+function updateFanChannels(container, channels) {
+  const existing = new Map();
+  container.querySelectorAll("[data-fan-channel]").forEach((el) => {
+    existing.set(el.dataset.fanChannel, el);
+  });
+  const seen = new Set();
+  for (const channel of channels) {
+    const key = fanChannelKey(channel);
+    seen.add(key);
+    let card = existing.get(key);
+    if (!card) {
+      card = buildFanChannelElement(channel);
+      container.appendChild(card);
+    } else {
+      applyFanChannelData(card, channel);
+    }
+  }
+  for (const [key, el] of existing) {
+    if (!seen.has(key)) el.remove();
+  }
 }
 
 function renderFanChip(chip) {
@@ -1474,7 +1525,11 @@ function renderFansPage(data) {
   const hasChannels = channels.length > 0;
   channelsEmpty.hidden = hasChannels;
   channelsEl.hidden = !hasChannels;
-  channelsEl.innerHTML = channels.map((channel) => renderFanChannel(channel)).join("");
+  if (hasChannels) {
+    updateFanChannels(channelsEl, channels);
+  } else {
+    channelsEl.replaceChildren();
+  }
 
   document.getElementById("fans-chips").innerHTML = chips.map((chip) => renderFanChip(chip)).join("") || "No hwmon fan sensors reported";
 }

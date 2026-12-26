@@ -367,17 +367,18 @@ th.sortable.sorted.asc::after { content: " ↑"; }
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 12px;
-  overflow: hidden;
-  background: #0a0a0a;
+}
+.fan-channel-spin {
+  --fan-duration: 1s;
 }
 .fan-blades-img {
   display: block;
   width: 96px;
   height: 96px;
   object-fit: contain;
-  animation: fan-rotate var(--fan-duration, 1s) linear infinite;
+  animation: fan-rotate var(--fan-duration) linear infinite;
   transform-origin: center center;
+  will-change: transform;
 }
 .fan-channel-spin.stopped .fan-blades-img {
   animation: none;
@@ -417,6 +418,25 @@ th.sortable.sorted.asc::after { content: " ↑"; }
 .fan-channel-stats > div:nth-child(5) dd {
   font-size: 0.92rem;
   font-weight: 500;
+}
+.fan-pwm-duty dd {
+  font-weight: 500;
+}
+.fan-pwm-meter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+.fan-pwm-meter .usage-bar {
+  flex: 1;
+  margin: 0;
+  height: 10px;
+}
+.fan-pwm-meter strong {
+  font-size: 0.92rem;
+  min-width: 2.75rem;
+  text-align: right;
 }
 .fan-chip-list { display: flex; flex-direction: column; gap: 12px; }
 .fan-chip-card {
