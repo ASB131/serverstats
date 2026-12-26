@@ -19,6 +19,7 @@ from app import db
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 LIVE_HISTORY = 120
 CPU_LIVE_HISTORY = 300
+RAM_LIVE_HISTORY = 300
 
 
 class Hub:
@@ -55,6 +56,7 @@ hub = Hub()
 latest: dict[str, Any] = {}
 live_points: deque[dict[str, Any]] = deque(maxlen=LIVE_HISTORY)
 cpu_live_points: deque[dict[str, Any]] = deque(maxlen=CPU_LIVE_HISTORY)
+ram_live_points: deque[dict[str, Any]] = deque(maxlen=RAM_LIVE_HISTORY)
 pending_samples: list[dict[str, Any]] = []
 pending_lock = asyncio.Lock()
 
@@ -91,6 +93,8 @@ async def sampler_loop() -> None:
         latest.clear()
         latest.update(snapshot)
         cpu = system.get("cpu") or {}
+        memory = system.get("memory") or {}
+        paging = memory.get("paging") or {}
         live_points.append(
             {
                 "ts": system["ts"],
@@ -104,6 +108,23 @@ async def sampler_loop() -> None:
                 "disk_read_bps": system["disk_read_bps"],
                 "disk_write_bps": system["disk_write_bps"],
                 "disks": system["disks"],
+            }
+        )
+        ram_live_points.append(
+            {
+                "ts": system["ts"],
+                "mem_used": system["mem_used"],
+                "mem_total": system["mem_total"],
+                "mem_available": system["mem_available"],
+                "mem_cached": memory.get("cache"),
+                "swap_used": system["swap_used"],
+                "swap_total": system["swap_total"],
+                "page_in_bps": paging.get("page_in_bps"),
+                "page_out_bps": paging.get("page_out_bps"),
+                "swap_in_bps": paging.get("swap_in_bps"),
+                "swap_out_bps": paging.get("swap_out_bps"),
+                "faults_ps": paging.get("faults_ps"),
+                "maj_faults_ps": paging.get("maj_faults_ps"),
             }
         )
         cpu_live_points.append(
@@ -134,6 +155,13 @@ async def sampler_loop() -> None:
                     "mem_total": system["mem_total"],
                     "swap_used": system["swap_used"],
                     "swap_total": system["swap_total"],
+                    "mem_available": system["mem_available"],
+                    "mem_cached": memory.get("cache"),
+                    "mem_buffers": memory.get("buffers"),
+                    "page_in_bps": paging.get("page_in_bps"),
+                    "page_out_bps": paging.get("page_out_bps"),
+                    "swap_in_bps": paging.get("swap_in_bps"),
+                    "swap_out_bps": paging.get("swap_out_bps"),
                     "load1": system["load1"],
                     "net_rx_bps": system["net_rx_bps"],
                     "net_tx_bps": system["net_tx_bps"],
@@ -158,6 +186,7 @@ async def sampler_loop() -> None:
                     "data": snapshot,
                     "sparklines": list(live_points),
                     "cpu_sparklines": list(cpu_live_points),
+                    "ram_sparklines": list(ram_live_points),
                 }
             )
 
@@ -227,6 +256,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     "data": latest,
                     "sparklines": list(live_points),
                     "cpu_sparklines": list(cpu_live_points),
+                    "ram_sparklines": list(ram_live_points),
                 }
             )
         while True:

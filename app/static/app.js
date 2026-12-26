@@ -50,6 +50,7 @@ const els = {
   tooltip: document.getElementById("chart-tooltip"),
   pageHome: document.getElementById("page-home"),
   pageCpu: document.getElementById("page-cpu"),
+  pageRam: document.getElementById("page-ram"),
 };
 
 document.getElementById("proc-filter").addEventListener("input", (event) => {
@@ -767,22 +768,298 @@ function renderCpuHistory(history) {
   });
 }
 
+function ramLivePoints() {
+  return (state.lastLive && state.lastLive.ram_sparklines) || [];
+}
+
+function infoCell(label, value) {
+  return `<div><small>${label}</small><strong>${value}</strong></div>`;
+}
+
+function fmtCount(value) {
+  return Number(value || 0).toLocaleString();
+}
+
+function fmtMaybeBytes(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  return fmtBytes(value);
+}
+
+function thpChoice(value) {
+  const match = String(value || "").match(/\[([^\]]+)\]/);
+  return match ? match[1] : (value || "—");
+}
+
+function renderRamPage(data) {
+  const mem = data.memory || {};
+  const paging = mem.paging || {};
+  const pressure = mem.pressure || {};
+  const usedPct = mem.total ? (Number(mem.used || 0) / mem.total) * 100 : 0;
+  document.getElementById("ram-page-used").textContent = fmtMaybeBytes(mem.used ?? data.mem_used);
+  document.getElementById("ram-page-used-sub").textContent = `${usedPct.toFixed(1)}% of ${fmtMaybeBytes(mem.total ?? data.mem_total)}`;
+  document.getElementById("ram-page-available").textContent = fmtMaybeBytes(mem.available ?? data.mem_available);
+  document.getElementById("ram-page-available-sub").textContent = `free ${fmtMaybeBytes(mem.free)}`;
+  document.getElementById("ram-page-cache").textContent = fmtMaybeBytes(mem.cache);
+  document.getElementById("ram-page-cache-sub").textContent = `buffers ${fmtMaybeBytes(mem.buffers)}`;
+  document.getElementById("ram-page-swap").textContent = `${fmtMaybeBytes(mem.swap_used ?? data.swap_used)} / ${fmtMaybeBytes(mem.swap_total ?? data.swap_total)}`;
+  document.getElementById("ram-page-swap-sub").textContent = mem.swap_total ? `${Number(mem.swap_pct || 0).toFixed(1)}% used` : "no swap";
+
+  const dimms = mem.dimms || [];
+  const edac = mem.edac || {};
+  const summary = [
+    `${fmtMaybeBytes(mem.total ?? data.mem_total)} RAM`,
+    dimms.length ? `${dimms.length} module${dimms.length === 1 ? "" : "s"}` : "",
+    (mem.numa || []).length ? `${mem.numa.length} NUMA node${mem.numa.length === 1 ? "" : "s"}` : "",
+    edac.controllers && edac.controllers.length ? `ECC CE ${edac.ce_count || 0} · UE ${edac.ue_count || 0}` : "",
+    mem.hardware_corrupted ? `corrupted ${fmtBytes(mem.hardware_corrupted)}` : "",
+  ].filter(Boolean);
+  document.getElementById("ram-page-summary").textContent = summary.join(" · ") || "—";
+
+  const total = Number(mem.total || data.mem_total || 0) || 1;
+  const parts = [
+    { key: "apps", label: "Apps", value: Number(mem.apps || 0), color: "mem" },
+    { key: "cache", label: "Cache", value: Number(mem.cache || 0), color: "cache" },
+    { key: "buffers", label: "Buffers", value: Number(mem.buffers || 0), color: "buffers" },
+    { key: "free", label: "Free", value: Number(mem.free || 0), color: "free" },
+  ];
+  document.getElementById("ram-stack").innerHTML = parts.map((part) => (
+    `<span class="${part.key}" style="width:${Math.max(0, (part.value / total) * 100)}%"></span>`
+  )).join("");
+  document.getElementById("ram-stack-legend").innerHTML = parts.map((part) => (
+    `<span><i class="swatch ${part.color}"></i>${part.label} ${fmtBytes(part.value)}</span>`
+  )).join("");
+
+  document.getElementById("ram-breakdown").innerHTML = [
+    ["Total", fmtMaybeBytes(mem.total)],
+    ["Used", fmtMaybeBytes(mem.used)],
+    ["Available", fmtMaybeBytes(mem.available)],
+    ["Free", fmtMaybeBytes(mem.free)],
+    ["Cached", fmtMaybeBytes(mem.cached)],
+    ["Buffers", fmtMaybeBytes(mem.buffers)],
+    ["Swap cached", fmtMaybeBytes(mem.swap_cached)],
+    ["Active", fmtMaybeBytes(mem.active)],
+    ["Inactive", fmtMaybeBytes(mem.inactive)],
+    ["Active anon", fmtMaybeBytes(mem.active_anon)],
+    ["Inactive anon", fmtMaybeBytes(mem.inactive_anon)],
+    ["Active file", fmtMaybeBytes(mem.active_file)],
+    ["Inactive file", fmtMaybeBytes(mem.inactive_file)],
+    ["Anon pages", fmtMaybeBytes(mem.anon_pages)],
+    ["Mapped", fmtMaybeBytes(mem.mapped)],
+    ["Shared", fmtMaybeBytes(mem.shmem)],
+    ["Unevictable", fmtMaybeBytes(mem.unevictable)],
+    ["Mlocked", fmtMaybeBytes(mem.mlocked)],
+    ["Dirty", fmtMaybeBytes(mem.dirty)],
+    ["Writeback", fmtMaybeBytes(mem.writeback)],
+    ["Slab", fmtMaybeBytes(mem.slab)],
+    ["Slab reclaimable", fmtMaybeBytes(mem.slab_reclaimable)],
+    ["Slab unreclaimable", fmtMaybeBytes(mem.slab_unreclaimable)],
+    ["Kernel stack", fmtMaybeBytes(mem.kernel_stack)],
+    ["Page tables", fmtMaybeBytes(mem.page_tables)],
+    ["Percpu", fmtMaybeBytes(mem.percpu)],
+    ["Vmalloc used", fmtMaybeBytes(mem.vmalloc_used)],
+    ["Hardware corrupted", fmtMaybeBytes(mem.hardware_corrupted)],
+    ["Commit limit", fmtMaybeBytes(mem.commit_limit)],
+    ["Committed", fmtMaybeBytes(mem.committed_as)],
+    ["Direct map 4K", fmtMaybeBytes(mem.direct_map_4k)],
+    ["Direct map 2M", fmtMaybeBytes(mem.direct_map_2m)],
+    ["Direct map 1G", fmtMaybeBytes(mem.direct_map_1g)],
+  ].map(([label, value]) => infoCell(label, value)).join("");
+
+  const some = pressure.some || {};
+  const full = pressure.full || {};
+  document.getElementById("ram-activity").innerHTML = [
+    ["Page in", fmtRate(paging.page_in_bps || 0)],
+    ["Page out", fmtRate(paging.page_out_bps || 0)],
+    ["Swap in", fmtRate(paging.swap_in_bps || 0)],
+    ["Swap out", fmtRate(paging.swap_out_bps || 0)],
+    ["Faults / s", Number(paging.faults_ps || 0).toFixed(0)],
+    ["Major faults / s", Number(paging.maj_faults_ps || 0).toFixed(1)],
+    ["Kswapd scan / s", Number(paging.scan_kswapd_ps || 0).toFixed(0)],
+    ["Direct scan / s", Number(paging.scan_direct_ps || 0).toFixed(0)],
+    ["Kswapd steal / s", Number(paging.steal_kswapd_ps || 0).toFixed(0)],
+    ["Direct steal / s", Number(paging.steal_direct_ps || 0).toFixed(0)],
+    ["OOM kills", fmtCount(paging.oom_kills)],
+    ["Pressure some 10s", some.avg10 != null ? `${Number(some.avg10).toFixed(2)}%` : "—"],
+    ["Pressure some 60s", some.avg60 != null ? `${Number(some.avg60).toFixed(2)}%` : "—"],
+    ["Pressure full 10s", full.avg10 != null ? `${Number(full.avg10).toFixed(2)}%` : "—"],
+    ["Pressure full 60s", full.avg60 != null ? `${Number(full.avg60).toFixed(2)}%` : "—"],
+  ].map(([label, value]) => infoCell(label, value)).join("");
+
+  document.getElementById("ram-swaps").innerHTML = (mem.swaps || []).map((row) => (
+    `<tr><td>${row.name}</td><td>${row.type}</td><td>${fmtBytes(row.used)}</td><td>${fmtBytes(row.size)}</td><td>${row.priority}</td></tr>`
+  )).join("") || `<tr><td colspan="5">No swap devices</td></tr>`;
+
+  const dimmPanel = document.getElementById("ram-dimm-panel");
+  const dimmRows = dimms.length ? dimms : ((edac.controllers || []).flatMap((mc) => mc.dimms || []));
+  dimmPanel.hidden = !dimmRows.length && !(edac.controllers || []).length;
+  document.getElementById("ram-dimms").innerHTML = dimms.length
+    ? dimms.map((row) => `<tr>
+        <td>${row.locator || row.bank || "—"}<div class="sub">${row.form_factor || ""}</div></td>
+        <td>${fmtMaybeBytes(row.size)}</td>
+        <td>${row.type || "—"}</td>
+        <td>${row.configured_mts || row.speed_mts ? `${row.configured_mts || row.speed_mts} MT/s` : "—"}</td>
+        <td>${row.manufacturer || "—"}</td>
+        <td>${row.part || "—"}</td>
+        <td>${row.serial || "—"}</td>
+      </tr>`).join("")
+    : (edac.controllers || []).flatMap((mc) => (mc.dimms || []).map((row) => (
+      `<tr><td>${row.label || row.id}</td><td>${row.size_mb ? `${row.size_mb} MB` : "—"}</td><td>${row.type || "—"}</td><td>—</td><td>—</td><td>—</td><td>CE ${row.ce_count || 0} · UE ${row.ue_count || 0}</td></tr>`
+    ))).join("") || `<tr><td colspan="7">No DIMM firmware data reported</td></tr>`;
+
+  document.getElementById("ram-numa").innerHTML = (mem.numa || []).map((node) => (
+    `<tr><td>${node.id}</td><td>${node.cpus || "—"}</td><td>${fmtBytes(node.used)}</td><td>${fmtBytes(node.free)}</td><td>${fmtBytes(node.total)}</td></tr>`
+  )).join("") || `<tr><td colspan="5">No NUMA nodes reported</td></tr>`;
+
+  const thp = mem.thp || {};
+  const ksm = mem.ksm || {};
+  const hugepageRows = (mem.hugepages || []).map((pool) => (
+    [`${fmtBytes(pool.size)} pool`, `${pool.free || 0} free / ${pool.total || 0} total`]
+  ));
+  document.getElementById("ram-hugepages").innerHTML = [
+    ["Anon huge pages", fmtMaybeBytes(mem.anon_huge_pages)],
+    ["Shmem huge pages", fmtMaybeBytes(mem.shmem_huge_pages)],
+    ["File huge pages", fmtMaybeBytes(mem.file_huge_pages)],
+    ["Default hugepage size", fmtMaybeBytes(mem.hugepage_size)],
+    ["HugePages total", fmtCount(mem.hugepages_total)],
+    ["HugePages free", fmtCount(mem.hugepages_free)],
+    ["THP", thpChoice(thp.enabled)],
+    ["THP defrag", thpChoice(thp.defrag)],
+    ["KSM", Number(ksm.run) ? "running" : "off"],
+    ["KSM sharing", fmtCount(ksm.pages_sharing)],
+    ...hugepageRows,
+  ].map(([label, value]) => infoCell(label, value)).join("");
+
+  document.getElementById("ram-zones").innerHTML = (mem.zones || []).map((zone) => (
+    `<tr><td>${zone.node} ${zone.zone}</td><td>${fmtBytes(zone.free)}</td><td>${fmtBytes(zone.managed_bytes)}</td><td>${fmtBytes(zone.present_bytes)}</td></tr>`
+  )).join("") || `<tr><td colspan="4">No zones reported</td></tr>`;
+
+  const tunables = mem.tunables || {};
+  document.getElementById("ram-tunables").innerHTML = Object.keys(tunables).map((key) => (
+    infoCell(key.replaceAll("_", " "), tunables[key])
+  )).join("") || `<p class="hint">No VM tunables reported</p>`;
+
+  const blocks = mem.blocks || {};
+  const ramRanges = (mem.memmap || []).filter((row) => /ram/i.test(row.type || ""));
+  const ramBytes = ramRanges.reduce((sum, row) => sum + Number(row.size || 0), 0);
+  document.getElementById("ram-map-summary").innerHTML = `
+    <span class="chip">System RAM ${fmtBytes(ramBytes)}</span>
+    <span class="chip">Blocks online ${blocks.online || 0}</span>
+    <span class="chip">Blocks offline ${blocks.offline || 0}</span>
+    <span class="chip">Block size ${fmtMaybeBytes(blocks.block_size)}</span>
+  `;
+  document.getElementById("ram-map").innerHTML = (mem.memmap || []).map((row) => (
+    `<tr><td>${row.type}</td><td>${row.start}</td><td>${row.end}</td><td>${fmtBytes(row.size)}</td></tr>`
+  )).join("") || `<tr><td colspan="4">No firmware memory map reported</td></tr>`;
+
+  const top = [...(data.processes || [])].sort((a, b) => Number(b.rss || 0) - Number(a.rss || 0)).slice(0, 8);
+  document.getElementById("ram-procs").innerHTML = top.map((row) => (
+    `<tr><td>${row.pid}</td><td>${row.name}</td><td>${fmtBytes(row.rss)}</td><td>${Number(row.cpu_pct || 0).toFixed(1)}%</td></tr>`
+  )).join("") || `<tr><td colspan="4">No processes</td></tr>`;
+
+  const containers = [...(data.containers || [])]
+    .filter((row) => row.state === "running")
+    .sort((a, b) => Number(b.mem_used || 0) - Number(a.mem_used || 0))
+    .slice(0, 8);
+  document.getElementById("ram-containers").innerHTML = containers.map((row) => (
+    `<tr><td>${row.name}</td><td>${fmtBytes(row.mem_used)}${row.mem_limit ? ` / ${fmtBytes(row.mem_limit)}` : ""}</td><td>${row.state}</td></tr>`
+  )).join("") || `<tr><td colspan="3">No running containers</td></tr>`;
+
+  renderRamLiveCharts(data);
+  if (state.lastHistory) renderRamHistory(state.lastHistory);
+}
+
+function renderRamLiveCharts(data) {
+  const sparks = ramLivePoints();
+  const timestamps = sparks.map((point) => point.ts);
+  const memMax = Math.max(
+    Number((data.memory || {}).total || data.mem_total || 0),
+    ...sparks.map((point) => Number(point.mem_total) || 0)
+  );
+  drawChart(document.getElementById("ram-live-used"), {
+    max: memMax || undefined,
+    timestamps,
+    yFormat: fmtBytes,
+    series: [{ label: "Used", values: sparks.map((point) => point.mem_used), color: COLORS.mem }],
+  });
+  const swapMax = Math.max(
+    Number((data.memory || {}).swap_total || data.swap_total || 0),
+    ...sparks.map((point) => Number(point.swap_total) || 0)
+  );
+  drawChart(document.getElementById("ram-live-swap"), {
+    max: swapMax || undefined,
+    timestamps,
+    yFormat: fmtBytes,
+    series: [{ label: "Swap", values: sparks.map((point) => point.swap_used), color: COLORS.up }],
+  });
+  drawChart(document.getElementById("ram-live-paging"), {
+    timestamps,
+    fill: false,
+    yFormat: fmtRate,
+    series: [
+      { label: "Page in", values: sparks.map((point) => point.page_in_bps), color: COLORS.read },
+      { label: "Page out", values: sparks.map((point) => point.page_out_bps), color: COLORS.write },
+      { label: "Swap in", values: sparks.map((point) => point.swap_in_bps), color: COLORS.down },
+      { label: "Swap out", values: sparks.map((point) => point.swap_out_bps), color: COLORS.up },
+    ],
+  });
+}
+
+function renderRamHistory(history) {
+  const system = history.system || [];
+  const timestamps = system.map((p) => p.ts);
+  const memMax = Math.max(
+    0,
+    ...system.map((p) => Number(p.mem_total) || 0),
+    Number((state.lastLive && state.lastLive.data && state.lastLive.data.mem_total) || 0)
+  );
+  drawChart(document.getElementById("ram-page-hist-used"), {
+    max: memMax || undefined,
+    timestamps,
+    yFormat: fmtBytes,
+    series: [{ label: "Memory", values: system.map((p) => p.mem_used), color: COLORS.mem }],
+  });
+  const swapMax = Math.max(
+    0,
+    ...system.map((p) => Number(p.swap_total) || 0),
+    Number((state.lastLive && state.lastLive.data && state.lastLive.data.swap_total) || 0)
+  );
+  drawChart(document.getElementById("ram-page-hist-swap"), {
+    max: swapMax || undefined,
+    timestamps,
+    yFormat: fmtBytes,
+    series: [{ label: "Swap", values: system.map((p) => p.swap_used), color: COLORS.up }],
+  });
+  drawChart(document.getElementById("ram-page-hist-paging"), {
+    timestamps,
+    fill: false,
+    yFormat: fmtRate,
+    series: [
+      { label: "Page in", values: system.map((p) => p.page_in_bps), color: COLORS.read },
+      { label: "Page out", values: system.map((p) => p.page_out_bps), color: COLORS.write },
+    ],
+  });
+}
+
 function showPage(page) {
-  state.page = page === "cpu" ? "cpu" : "home";
+  state.page = page === "cpu" || page === "ram" ? page : "home";
   els.pageHome.hidden = state.page !== "home";
   els.pageCpu.hidden = state.page !== "cpu";
+  els.pageRam.hidden = state.page !== "ram";
   document.querySelectorAll(".sidebar a").forEach((link) => {
     link.classList.toggle("active", link.dataset.page === state.page);
   });
   if (state.lastLive) renderLive(state.lastLive);
   if (state.lastHistory) {
     if (state.page === "cpu") renderCpuHistory(state.lastHistory);
+    else if (state.page === "ram") renderRamHistory(state.lastHistory);
     else loadHistory();
   }
 }
 
 function pageFromHash() {
-  return location.hash === "#cpu" ? "cpu" : "home";
+  if (location.hash === "#cpu") return "cpu";
+  if (location.hash === "#ram") return "ram";
+  return "home";
 }
 
 function renderLive(payload) {
@@ -791,6 +1068,10 @@ function renderLive(payload) {
   appendLiveTemps(data);
   if (state.page === "cpu") {
     renderCpuPage(data);
+    return;
+  }
+  if (state.page === "ram") {
+    renderRamPage(data);
     return;
   }
   const sparks = payload.sparklines || [];
@@ -1023,6 +1304,7 @@ async function loadHistory() {
       hoverDetails: (index) => diskLines(disksAtTime(timestamps[index])),
     });
     if (state.page === "cpu") renderCpuHistory(history);
+    if (state.page === "ram") renderRamHistory(history);
   } catch (_err) {
     // History will fill in after the first samples land in PostgreSQL.
   }

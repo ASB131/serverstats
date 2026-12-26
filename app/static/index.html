@@ -13,6 +13,7 @@
       <nav>
         <a href="#home" data-page="home">Home</a>
         <a href="#cpu" data-page="cpu">CPU</a>
+        <a href="#ram" data-page="ram">RAM</a>
       </nav>
     </aside>
     <main>
@@ -361,6 +362,266 @@
             </thead>
             <tbody id="cpu-procs"></tbody>
           </table>
+        </section>
+      </div>
+
+      <div id="page-ram" hidden>
+        <section class="cpu-overall" id="ram-overview">
+          <div>
+            <small>Used</small>
+            <strong id="ram-page-used">—</strong>
+            <span class="sub" id="ram-page-used-sub">—</span>
+          </div>
+          <div>
+            <small>Available</small>
+            <strong id="ram-page-available">—</strong>
+            <span class="sub" id="ram-page-available-sub">free —</span>
+          </div>
+          <div>
+            <small>Cache</small>
+            <strong id="ram-page-cache">—</strong>
+            <span class="sub" id="ram-page-cache-sub">buffers —</span>
+          </div>
+          <div>
+            <small>Swap</small>
+            <strong id="ram-page-swap">—</strong>
+            <span class="sub" id="ram-page-swap-sub">—</span>
+          </div>
+        </section>
+        <p class="cpu-model" id="ram-page-summary">—</p>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Composition</h2>
+              <p class="hint">How physical memory is split right now</p>
+            </div>
+          </div>
+          <div class="mem-stack" id="ram-stack"></div>
+          <div class="legend" id="ram-stack-legend"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Memory used</h2>
+              <p class="hint">Used memory over the last 5 minutes</p>
+            </div>
+          </div>
+          <canvas id="ram-live-used" class="cpu-wide-chart" height="180"></canvas>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Swap</h2>
+              <p class="hint">Swap used over the last 5 minutes</p>
+            </div>
+          </div>
+          <canvas id="ram-live-swap" class="cpu-wide-chart" height="180"></canvas>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Paging</h2>
+              <p class="hint">Page in, page out, and swap traffic over the last 5 minutes</p>
+            </div>
+          </div>
+          <div class="legend">
+            <span><i class="swatch read"></i>Page in</span>
+            <span><i class="swatch write"></i>Page out</span>
+            <span><i class="swatch down"></i>Swap in</span>
+            <span><i class="swatch up"></i>Swap out</span>
+          </div>
+          <canvas id="ram-live-paging" class="cpu-wide-chart" height="180"></canvas>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>24 hour history</h2>
+              <p class="hint">Stored in PostgreSQL, last 24 hours</p>
+            </div>
+          </div>
+          <div class="cpu-history">
+            <div>
+              <h3>Memory used</h3>
+              <canvas id="ram-page-hist-used" class="cpu-wide-chart" height="180"></canvas>
+            </div>
+            <div>
+              <h3>Swap</h3>
+              <canvas id="ram-page-hist-swap" class="cpu-wide-chart" height="180"></canvas>
+            </div>
+            <div>
+              <h3>Paging</h3>
+              <div class="legend">
+                <span><i class="swatch read"></i>Page in</span>
+                <span><i class="swatch write"></i>Page out</span>
+              </div>
+              <canvas id="ram-page-hist-paging" class="cpu-wide-chart" height="180"></canvas>
+            </div>
+          </div>
+        </section>
+
+        <section class="split">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Breakdown</h2>
+                <p class="hint">Live values from /proc/meminfo</p>
+              </div>
+            </div>
+            <div id="ram-breakdown" class="info-grid"></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Activity</h2>
+                <p class="hint">Paging, reclaim, pressure, and commit</p>
+              </div>
+            </div>
+            <div id="ram-activity" class="info-grid"></div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Swap devices</h2>
+              <p class="hint">Each swap file or partition</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Device</th><th>Type</th><th>Used</th><th>Size</th><th>Priority</th></tr>
+              </thead>
+              <tbody id="ram-swaps"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel" id="ram-dimm-panel">
+          <div class="panel-head">
+            <div>
+              <h2>Memory modules</h2>
+              <p class="hint">Installed DIMMs from firmware and ECC counters</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Slot</th><th>Size</th><th>Type</th><th>Speed</th><th>Manufacturer</th><th>Part</th><th>Serial</th></tr>
+              </thead>
+              <tbody id="ram-dimms"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="split">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>NUMA</h2>
+                <p class="hint">Memory on each node</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Node</th><th>CPUs</th><th>Used</th><th>Free</th><th>Total</th></tr>
+                </thead>
+                <tbody id="ram-numa"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Hugepages</h2>
+                <p class="hint">Reserved pools, transparent hugepages, and KSM</p>
+              </div>
+            </div>
+            <div id="ram-hugepages" class="info-grid"></div>
+          </div>
+        </section>
+
+        <section class="split">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Zones</h2>
+                <p class="hint">Free and managed pages in each memory zone</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Zone</th><th>Free</th><th>Managed</th><th>Present</th></tr>
+                </thead>
+                <tbody id="ram-zones"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Kernel settings</h2>
+                <p class="hint">Read-only VM tunables</p>
+              </div>
+            </div>
+            <div id="ram-tunables" class="info-grid"></div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Physical map</h2>
+              <p class="hint">Firmware memory ranges and hotplug blocks</p>
+            </div>
+          </div>
+          <div id="ram-map-summary" class="chips"></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Type</th><th>Start</th><th>End</th><th>Size</th></tr>
+              </thead>
+              <tbody id="ram-map"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="split">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Top processes</h2>
+                <p class="hint">Highest resident memory</p>
+              </div>
+            </div>
+            <table class="compact-table">
+              <thead>
+                <tr><th>PID</th><th>Name</th><th>RAM</th><th>CPU</th></tr>
+              </thead>
+              <tbody id="ram-procs"></tbody>
+            </table>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Containers</h2>
+                <p class="hint">Docker memory use</p>
+              </div>
+            </div>
+            <table class="compact-table">
+              <thead>
+                <tr><th>Name</th><th>RAM</th><th>State</th></tr>
+              </thead>
+              <tbody id="ram-containers"></tbody>
+            </table>
+          </div>
         </section>
       </div>
     </main>

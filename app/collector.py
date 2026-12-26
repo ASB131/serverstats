@@ -88,6 +88,7 @@ class Collector:
         self.proc_cpu_hist: dict[tuple[int, str], deque[tuple[float, float]]] = {}
         self.prev_container: dict[str, dict[str, float]] = {}
         self.disk_usage: list[dict[str, Any]] = []
+        self.prev_vmstat: tuple[dict[str, int], float] | None = None
         self.page_size = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
         self.clk_tck = _clk_tck()
         self.ncpu = os.cpu_count() or 1
@@ -142,6 +143,7 @@ class Collector:
             "mem_available": mem["available"],
             "swap_used": mem["swap_used"],
             "swap_total": mem["swap_total"],
+            "memory": mem,
             "temps": self._temps(),
             "disks": disks,
             "disk_read_bps": disk_read,
@@ -698,31 +700,602 @@ class Collector:
             "cores": cores,
         }
 
-    def _memory(self) -> dict[str, int]:
-        info: dict[str, int] = {}
-        try:
-            for line in _read_lines(os.path.join(HOST_PROC, "meminfo")):
-                key, raw = line.split(":", 1)
-                info[key] = int(raw.strip().split()[0]) * 1024
-        except (OSError, ValueError):
-            return {
-                "total": 0,
-                "available": 0,
-                "used": 0,
-                "swap_used": 0,
-                "swap_total": 0,
-            }
+    def _memory(self) -> dict[str, Any]:
+        info = self._read_meminfo()
         total = info.get("MemTotal", 0)
-        available = info.get("MemAvailable", info.get("MemFree", 0))
+        free = info.get("MemFree", 0)
+        available = info.get("MemAvailable", free)
+        cached = info.get("Cached", 0)
+        buffers = info.get("Buffers", 0)
+        reclaimable = info.get("SReclaimable", 0)
         swap_total = info.get("SwapTotal", 0)
         swap_free = info.get("SwapFree", 0)
+        cache = cached + reclaimable
+        apps = max(total - free - buffers - cache, 0)
+        used = max(total - available, 0)
+        paging = self._paging_rates()
         return {
             "total": total,
+            "free": free,
             "available": available,
-            "used": max(total - available, 0),
+            "used": used,
+            "apps": apps,
+            "cached": cached,
+            "buffers": buffers,
+            "cache": cache,
+            "swap_cached": info.get("SwapCached", 0),
+            "active": info.get("Active", 0),
+            "inactive": info.get("Inactive", 0),
+            "active_anon": info.get("Active(anon)", 0),
+            "inactive_anon": info.get("Inactive(anon)", 0),
+            "active_file": info.get("Active(file)", 0),
+            "inactive_file": info.get("Inactive(file)", 0),
+            "unevictable": info.get("Unevictable", 0),
+            "mlocked": info.get("Mlocked", 0),
+            "dirty": info.get("Dirty", 0),
+            "writeback": info.get("Writeback", 0),
+            "anon_pages": info.get("AnonPages", 0),
+            "mapped": info.get("Mapped", 0),
+            "shmem": info.get("Shmem", 0),
+            "kreclaimable": info.get("KReclaimable", 0),
+            "slab": info.get("Slab", 0),
+            "slab_reclaimable": reclaimable,
+            "slab_unreclaimable": info.get("SUnreclaim", 0),
+            "kernel_stack": info.get("KernelStack", 0),
+            "page_tables": info.get("PageTables", 0),
+            "sec_page_tables": info.get("SecPageTables", 0),
+            "percpu": info.get("Percpu", 0),
+            "hardware_corrupted": info.get("HardwareCorrupted", 0),
+            "anon_huge_pages": info.get("AnonHugePages", 0),
+            "shmem_huge_pages": info.get("ShmemHugePages", 0),
+            "file_huge_pages": info.get("FileHugePages", 0),
+            "hugepages_total": info.get("HugePages_Total", 0),
+            "hugepages_free": info.get("HugePages_Free", 0),
+            "hugepages_rsvd": info.get("HugePages_Rsvd", 0),
+            "hugepages_surp": info.get("HugePages_Surp", 0),
+            "hugepage_size": info.get("Hugepagesize", 0),
+            "hugetlb": info.get("Hugetlb", 0),
+            "commit_limit": info.get("CommitLimit", 0),
+            "committed_as": info.get("Committed_AS", 0),
+            "vmalloc_total": info.get("VmallocTotal", 0),
+            "vmalloc_used": info.get("VmallocUsed", 0),
+            "direct_map_4k": info.get("DirectMap4k", 0),
+            "direct_map_2m": info.get("DirectMap2M", 0),
+            "direct_map_1g": info.get("DirectMap1G", 0),
+            "cma_total": info.get("CmaTotal", 0),
+            "cma_free": info.get("CmaFree", 0),
             "swap_total": swap_total,
+            "swap_free": swap_free,
             "swap_used": max(swap_total - swap_free, 0),
+            "used_pct": (used / total) * 100.0 if total else 0.0,
+            "swap_pct": ((swap_total - swap_free) / swap_total) * 100.0 if swap_total else 0.0,
+            "fields": info,
+            "swaps": self._swap_devices(),
+            "paging": paging,
+            "pressure": self._memory_pressure(),
+            "numa": self._numa_nodes(),
+            "hugepages": self._hugepage_pools(),
+            "thp": self._transparent_hugepages(),
+            "ksm": self._ksm(),
+            "edac": self._edac(),
+            "dimms": self._memory_dimms(),
+            "memmap": self._memory_map(),
+            "blocks": self._memory_blocks(),
+            "zones": self._memory_zones(),
+            "buddy": self._buddyinfo(),
+            "tunables": self._vm_tunables(),
         }
+
+    def _read_meminfo(self) -> dict[str, int]:
+        info: dict[str, int] = {}
+        counts = {"HugePages_Total", "HugePages_Free", "HugePages_Rsvd", "HugePages_Surp"}
+        try:
+            lines = _read_lines(os.path.join(HOST_PROC, "meminfo"))
+        except OSError:
+            return info
+        for line in lines:
+            if ":" not in line:
+                continue
+            key, raw = line.split(":", 1)
+            parts = raw.strip().split()
+            if not parts:
+                continue
+            try:
+                value = int(parts[0])
+            except ValueError:
+                continue
+            if key in counts:
+                info[key] = value
+            elif len(parts) > 1 and parts[1].lower() == "kb":
+                info[key] = value * 1024
+            else:
+                info[key] = value
+        return info
+
+    def _swap_devices(self) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        try:
+            lines = _read_lines(os.path.join(HOST_PROC, "swaps"))
+        except OSError:
+            return rows
+        for line in lines[1:]:
+            parts = line.split()
+            if len(parts) < 5:
+                continue
+            try:
+                size = int(parts[2]) * 1024
+                used = int(parts[3]) * 1024
+                priority = int(parts[4])
+            except ValueError:
+                continue
+            rows.append(
+                {
+                    "name": parts[0],
+                    "type": parts[1],
+                    "size": size,
+                    "used": used,
+                    "free": max(size - used, 0),
+                    "priority": priority,
+                    "used_pct": (used / size) * 100.0 if size else 0.0,
+                }
+            )
+        return rows
+
+    def _read_vmstat(self) -> dict[str, int]:
+        stats: dict[str, int] = {}
+        try:
+            lines = _read_lines(os.path.join(HOST_PROC, "vmstat"))
+        except OSError:
+            return stats
+        for line in lines:
+            parts = line.split()
+            if len(parts) != 2:
+                continue
+            try:
+                stats[parts[0]] = int(parts[1])
+            except ValueError:
+                continue
+        return stats
+
+    def _paging_rates(self) -> dict[str, Any]:
+        now = time.time()
+        current = self._read_vmstat()
+        prev = self.prev_vmstat
+        self.prev_vmstat = (current, now)
+        keys = (
+            "pgpgin",
+            "pgpgout",
+            "pswpin",
+            "pswpout",
+            "pgfault",
+            "pgmajfault",
+            "pgscan_kswapd",
+            "pgscan_direct",
+            "pgsteal_kswapd",
+            "pgsteal_direct",
+            "oom_kill",
+        )
+        rates = {key: 0.0 for key in keys}
+        if prev:
+            old, then = prev
+            dt = now - then
+            if dt > 0:
+                for key in keys:
+                    rates[key] = max(0.0, (current.get(key, 0) - old.get(key, 0)) / dt)
+        return {
+            "page_in_bps": rates["pgpgin"] * 1024.0,
+            "page_out_bps": rates["pgpgout"] * 1024.0,
+            "swap_in_bps": rates["pswpin"] * self.page_size,
+            "swap_out_bps": rates["pswpout"] * self.page_size,
+            "faults_ps": rates["pgfault"],
+            "maj_faults_ps": rates["pgmajfault"],
+            "scan_kswapd_ps": rates["pgscan_kswapd"],
+            "scan_direct_ps": rates["pgscan_direct"],
+            "steal_kswapd_ps": rates["pgsteal_kswapd"],
+            "steal_direct_ps": rates["pgsteal_direct"],
+            "oom_kills": current.get("oom_kill", 0),
+            "counters": {key: current.get(key, 0) for key in keys},
+        }
+
+    def _memory_pressure(self) -> dict[str, Any]:
+        path = os.path.join(HOST_PROC, "pressure", "memory")
+        result = {"some": {}, "full": {}}
+        try:
+            lines = _read_lines(path)
+        except OSError:
+            return result
+        for line in lines:
+            parts = line.split()
+            if not parts:
+                continue
+            kind = parts[0]
+            values: dict[str, float] = {}
+            for item in parts[1:]:
+                if "=" not in item:
+                    continue
+                key, raw = item.split("=", 1)
+                try:
+                    values[key] = float(raw)
+                except ValueError:
+                    continue
+            if kind in result:
+                result[kind] = values
+        return result
+
+    def _numa_nodes(self) -> list[dict[str, Any]]:
+        root = os.path.join(HOST_SYS, "devices", "system", "node")
+        try:
+            names = sorted(
+                (name for name in os.listdir(root) if name.startswith("node") and name[4:].isdigit()),
+                key=lambda name: int(name[4:]),
+            )
+        except OSError:
+            return []
+        nodes: list[dict[str, Any]] = []
+        for name in names:
+            base = os.path.join(root, name)
+            info: dict[str, int] = {}
+            try:
+                for line in _read_lines(os.path.join(base, "meminfo")):
+                    parts = line.replace(":", " ").split()
+                    if len(parts) < 4:
+                        continue
+                    key = parts[2]
+                    try:
+                        value = int(parts[3])
+                    except ValueError:
+                        continue
+                    info[key] = value if key.startswith("HugePages") else value * 1024
+            except OSError:
+                continue
+            cpulist = ""
+            try:
+                cpulist = _read_text(os.path.join(base, "cpulist")).strip()
+            except OSError:
+                pass
+            total = info.get("MemTotal", 0)
+            free = info.get("MemFree", 0)
+            used = info.get("MemUsed", max(total - free, 0))
+            nodes.append(
+                {
+                    "id": name,
+                    "cpus": cpulist,
+                    "total": total,
+                    "free": free,
+                    "used": used,
+                    "available_file": info.get("FilePages", 0),
+                    "active": info.get("Active", 0),
+                    "inactive": info.get("Inactive", 0),
+                    "anon": info.get("Active(anon)", 0) + info.get("Inactive(anon)", 0),
+                    "file": info.get("Active(file)", 0) + info.get("Inactive(file)", 0),
+                    "dirty": info.get("Dirty", 0),
+                    "slab": info.get("Slab", 0),
+                    "hugepages_total": info.get("HugePages_Total", 0),
+                    "hugepages_free": info.get("HugePages_Free", 0),
+                }
+            )
+        return nodes
+
+    def _hugepage_pools(self) -> list[dict[str, Any]]:
+        root = os.path.join(HOST_SYS, "kernel", "mm", "hugepages")
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            return []
+        pools: list[dict[str, Any]] = []
+        for name in names:
+            if not name.startswith("hugepages-"):
+                continue
+            base = os.path.join(root, name)
+            size_kb = 0
+            try:
+                size_kb = int(name.split("-", 1)[1].replace("kB", ""))
+            except ValueError:
+                size_kb = 0
+            pool = {"name": name, "size": size_kb * 1024}
+            for key, filename in (
+                ("total", "nr_hugepages"),
+                ("free", "free_hugepages"),
+                ("reserved", "resv_hugepages"),
+                ("surplus", "surplus_hugepages"),
+                ("overcommit", "nr_overcommit_hugepages"),
+            ):
+                try:
+                    pool[key] = int(_read_text(os.path.join(base, filename)).strip())
+                except (OSError, ValueError):
+                    pool[key] = 0
+            pools.append(pool)
+        return pools
+
+    def _read_sys_text(self, *parts: str) -> str:
+        try:
+            return _read_text(os.path.join(HOST_SYS, *parts)).strip()
+        except OSError:
+            return ""
+
+    def _transparent_hugepages(self) -> dict[str, str]:
+        base = ("kernel", "mm", "transparent_hugepage")
+        return {
+            "enabled": self._read_sys_text(*base, "enabled"),
+            "defrag": self._read_sys_text(*base, "defrag"),
+            "shmem_enabled": self._read_sys_text(*base, "shmem_enabled"),
+        }
+
+    def _ksm(self) -> dict[str, Any]:
+        def number(name: str) -> int:
+            raw = self._read_sys_text("kernel", "mm", "ksm", name)
+            try:
+                return int(raw)
+            except ValueError:
+                return 0
+
+        return {
+            "run": number("run"),
+            "pages_shared": number("pages_shared"),
+            "pages_sharing": number("pages_sharing"),
+            "pages_unshared": number("pages_unshared"),
+            "pages_volatile": number("pages_volatile"),
+            "full_scans": number("full_scans"),
+        }
+
+    def _edac(self) -> dict[str, Any]:
+        root = os.path.join(HOST_SYS, "devices", "system", "edac", "mc")
+        controllers: list[dict[str, Any]] = []
+        try:
+            names = sorted(name for name in os.listdir(root) if name.startswith("mc"))
+        except OSError:
+            return {"controllers": [], "ce_count": 0, "ue_count": 0}
+        total_ce = 0
+        total_ue = 0
+        for name in names:
+            base = os.path.join(root, name)
+            ce = self._read_int_file(os.path.join(base, "ce_count"))
+            ue = self._read_int_file(os.path.join(base, "ue_count"))
+            total_ce += ce
+            total_ue += ue
+            dimms: list[dict[str, Any]] = []
+            try:
+                entries = os.listdir(base)
+            except OSError:
+                entries = []
+            for entry in sorted(entries):
+                if not (entry.startswith("dimm") or entry.startswith("rank") or entry.startswith("csrow")):
+                    continue
+                dimm_base = os.path.join(base, entry)
+                if not os.path.isdir(dimm_base):
+                    continue
+                dimms.append(
+                    {
+                        "id": entry,
+                        "label": self._read_file_text(os.path.join(dimm_base, "dimm_label")),
+                        "size_mb": self._read_int_file(os.path.join(dimm_base, "size")),
+                        "type": self._read_file_text(os.path.join(dimm_base, "dimm_mem_type")),
+                        "location": self._read_file_text(os.path.join(dimm_base, "dimm_location")),
+                        "ce_count": self._read_int_file(os.path.join(dimm_base, "dimm_ce_count")),
+                        "ue_count": self._read_int_file(os.path.join(dimm_base, "dimm_ue_count")),
+                    }
+                )
+            controllers.append(
+                {
+                    "id": name,
+                    "size_mb": self._read_int_file(os.path.join(base, "size_mb")),
+                    "ce_count": ce,
+                    "ue_count": ue,
+                    "dimms": dimms,
+                }
+            )
+        return {"controllers": controllers, "ce_count": total_ce, "ue_count": total_ue}
+
+    def _memory_dimms(self) -> list[dict[str, Any]]:
+        dimms = self._dmi_memory_devices()
+        if dimms:
+            return dimms
+        return []
+
+    def _dmi_roots(self) -> list[str]:
+        roots = [
+            os.path.join(HOST_SYS, "firmware", "dmi"),
+            os.path.join(HOST_ROOT, "sys", "firmware", "dmi"),
+        ]
+        return [root for root in roots if os.path.isdir(root)]
+
+    def _dmi_memory_devices(self) -> list[dict[str, Any]]:
+        devices: list[dict[str, Any]] = []
+        for root in self._dmi_roots():
+            entries = os.path.join(root, "entries")
+            try:
+                names = sorted(os.listdir(entries))
+            except OSError:
+                names = []
+            for name in names:
+                if not name.startswith("17-"):
+                    continue
+                raw_path = os.path.join(entries, name, "raw")
+                try:
+                    with open(raw_path, "rb") as handle:
+                        raw = handle.read()
+                except OSError:
+                    continue
+                parsed = _parse_dmi_memory(raw)
+                if parsed:
+                    devices.append(parsed)
+            if devices:
+                return devices
+            table_path = os.path.join(root, "tables", "DMI")
+            try:
+                with open(table_path, "rb") as handle:
+                    table = handle.read()
+            except OSError:
+                continue
+            devices = _parse_dmi_table_memory(table)
+            if devices:
+                return devices
+        return devices
+
+    def _memory_map(self) -> list[dict[str, Any]]:
+        root = os.path.join(HOST_SYS, "firmware", "memmap")
+        try:
+            names = sorted((name for name in os.listdir(root) if name.isdigit()), key=int)
+        except OSError:
+            return []
+        ranges: list[dict[str, Any]] = []
+        for name in names:
+            base = os.path.join(root, name)
+            kind = self._read_file_text(os.path.join(base, "type"))
+            start = self._read_file_text(os.path.join(base, "start"))
+            end = self._read_file_text(os.path.join(base, "end"))
+            try:
+                start_n = int(start, 16) if start.lower().startswith("0x") else int(start)
+                end_n = int(end, 16) if end.lower().startswith("0x") else int(end)
+            except ValueError:
+                continue
+            size = max(end_n - start_n + 1, 0)
+            ranges.append({"type": kind or "Unknown", "start": start, "end": end, "size": size})
+        return ranges
+
+    def _memory_blocks(self) -> dict[str, Any]:
+        root = os.path.join(HOST_SYS, "devices", "system", "memory")
+        block_size = 0
+        raw_size = self._read_file_text(os.path.join(root, "block_size_bytes"))
+        try:
+            block_size = int(raw_size, 16) if raw_size else 0
+        except ValueError:
+            block_size = 0
+        online = 0
+        offline = 0
+        try:
+            names = os.listdir(root)
+        except OSError:
+            names = []
+        for name in names:
+            if not name.startswith("memory") or not name[6:].isdigit():
+                continue
+            state = self._read_file_text(os.path.join(root, name, "state"))
+            if state == "online":
+                online += 1
+            elif state:
+                offline += 1
+        return {
+            "block_size": block_size,
+            "online": online,
+            "offline": offline,
+            "online_bytes": online * block_size,
+        }
+
+    def _memory_zones(self) -> list[dict[str, Any]]:
+        try:
+            lines = _read_lines(os.path.join(HOST_PROC, "zoneinfo"))
+        except OSError:
+            return []
+        zones: list[dict[str, Any]] = []
+        current: dict[str, Any] | None = None
+        for line in lines:
+            if line.startswith("Node "):
+                if current:
+                    zones.append(current)
+                parts = line.replace(",", "").split()
+                node = parts[1] if len(parts) > 1 else "0"
+                zone = parts[3] if len(parts) > 3 else "unknown"
+                current = {"node": f"node{node}", "zone": zone, "pages_free": 0, "pages_min": 0, "pages_low": 0, "pages_high": 0, "managed": 0, "present": 0}
+                continue
+            if current is None:
+                continue
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] == "pages" and parts[1] == "free" and len(parts) >= 3:
+                try:
+                    current["pages_free"] = int(parts[2])
+                except ValueError:
+                    pass
+                continue
+            if len(parts) == 2 and parts[0] in {"min", "low", "high", "managed", "present"}:
+                try:
+                    value = int(parts[1])
+                except ValueError:
+                    continue
+                if parts[0] == "min":
+                    current["pages_min"] = value
+                elif parts[0] == "low":
+                    current["pages_low"] = value
+                elif parts[0] == "high":
+                    current["pages_high"] = value
+                elif parts[0] == "managed":
+                    current["managed"] = value
+                elif parts[0] == "present":
+                    current["present"] = value
+        if current:
+            zones.append(current)
+        for zone in zones:
+            zone["free"] = zone["pages_free"] * self.page_size
+            zone["managed_bytes"] = zone["managed"] * self.page_size
+            zone["present_bytes"] = zone["present"] * self.page_size
+        return [zone for zone in zones if zone["present"] or zone["managed"] or zone["pages_free"]]
+
+    def _buddyinfo(self) -> list[dict[str, Any]]:
+        try:
+            lines = _read_lines(os.path.join(HOST_PROC, "buddyinfo"))
+        except OSError:
+            return []
+        rows: list[dict[str, Any]] = []
+        for line in lines:
+            parts = line.replace(",", "").split()
+            if len(parts) < 5 or parts[0] != "Node":
+                continue
+            try:
+                orders = [int(value) for value in parts[4:]]
+            except ValueError:
+                continue
+            free_pages = sum(count * (2 ** index) for index, count in enumerate(orders))
+            rows.append(
+                {
+                    "node": f"node{parts[1]}",
+                    "zone": parts[3] if len(parts) > 3 else "",
+                    "orders": orders,
+                    "free": free_pages * self.page_size,
+                    "largest_order": max((index for index, count in enumerate(orders) if count), default=0),
+                }
+            )
+        return rows
+
+    def _vm_tunables(self) -> dict[str, str]:
+        names = (
+            "swappiness",
+            "overcommit_memory",
+            "overcommit_ratio",
+            "overcommit_kbytes",
+            "vfs_cache_pressure",
+            "min_free_kbytes",
+            "dirty_ratio",
+            "dirty_background_ratio",
+            "dirty_bytes",
+            "dirty_background_bytes",
+            "dirty_expire_centisecs",
+            "dirty_writeback_centisecs",
+            "nr_hugepages",
+            "max_map_count",
+            "watermark_scale_factor",
+            "zone_reclaim_mode",
+            "page-cluster",
+        )
+        values: dict[str, str] = {}
+        for name in names:
+            try:
+                values[name] = _read_text(os.path.join(HOST_PROC, "sys", "vm", name)).strip()
+            except OSError:
+                continue
+        return values
+
+    def _read_file_text(self, path: str) -> str:
+        try:
+            return _read_text(path).strip()
+        except OSError:
+            return ""
+
+    def _read_int_file(self, path: str) -> int:
+        raw = self._read_file_text(path)
+        try:
+            return int(raw)
+        except ValueError:
+            return 0
 
     def _loadavg(self) -> tuple[float, float, float]:
         try:
@@ -1071,6 +1644,126 @@ class Collector:
                 }
             )
         return rows
+
+
+DMI_MEMORY_TYPES = {
+    0x01: "Other",
+    0x02: "Unknown",
+    0x03: "DRAM",
+    0x0F: "SDRAM",
+    0x12: "DDR",
+    0x13: "DDR2",
+    0x18: "DDR3",
+    0x1A: "DDR4",
+    0x1B: "LPDDR",
+    0x1C: "LPDDR2",
+    0x1D: "LPDDR3",
+    0x1E: "LPDDR4",
+    0x22: "DDR5",
+    0x23: "LPDDR5",
+}
+
+DMI_FORM_FACTORS = {
+    0x01: "Other",
+    0x02: "Unknown",
+    0x03: "SIMM",
+    0x04: "SIP",
+    0x05: "Chip",
+    0x06: "DIP",
+    0x07: "ZIP",
+    0x08: "Proprietary",
+    0x09: "DIMM",
+    0x0A: "TSOP",
+    0x0B: "Row of chips",
+    0x0C: "RIMM",
+    0x0D: "SODIMM",
+    0x0E: "SRIMM",
+    0x0F: "FB-DIMM",
+    0x10: "Die",
+}
+
+
+def _dmi_strings(raw: bytes, length: int) -> list[str]:
+    blob = raw[length:]
+    if not blob:
+        return []
+    parts = blob.split(b"\x00")
+    strings: list[str] = []
+    for part in parts:
+        if part == b"" and strings:
+            break
+        strings.append(part.decode("utf-8", errors="replace").strip())
+    return strings
+
+
+def _dmi_string(strings: list[str], index: int) -> str:
+    if index <= 0 or index > len(strings):
+        return ""
+    value = strings[index - 1]
+    if value.lower() in {"", "none", "unknown", "not specified", "to be filled by o.e.m.", "no dimm"}:
+        return ""
+    return value
+
+
+def _parse_dmi_memory(raw: bytes) -> dict[str, Any] | None:
+    if len(raw) < 0x15 or raw[0] != 17:
+        return None
+    length = raw[1]
+    if length < 0x15 or len(raw) < length:
+        return None
+    strings = _dmi_strings(raw, length)
+    size = int.from_bytes(raw[0x0C:0x0E], "little")
+    size_bytes = 0
+    if size == 0:
+        return None
+    if size == 0xFFFF:
+        size_bytes = 0
+    elif size == 0x7FFF and length >= 0x20:
+        size_bytes = int.from_bytes(raw[0x1C:0x20], "little") * 1024 * 1024
+    elif size & 0x8000:
+        size_bytes = (size & 0x7FFF) * 1024
+    else:
+        size_bytes = size * 1024 * 1024
+    speed = int.from_bytes(raw[0x15:0x17], "little") if length >= 0x17 else 0
+    configured = int.from_bytes(raw[0x20:0x22], "little") if length >= 0x22 else 0
+    voltage = int.from_bytes(raw[0x22:0x24], "little") if length >= 0x24 else 0
+    mem_type = raw[0x12] if length > 0x12 else 0
+    form = raw[0x0E] if length > 0x0E else 0
+    return {
+        "locator": _dmi_string(strings, raw[0x10] if length > 0x10 else 0),
+        "bank": _dmi_string(strings, raw[0x11] if length > 0x11 else 0),
+        "manufacturer": _dmi_string(strings, raw[0x17] if length > 0x17 else 0),
+        "serial": _dmi_string(strings, raw[0x18] if length > 0x18 else 0),
+        "part": _dmi_string(strings, raw[0x1A] if length > 0x1A else 0),
+        "size": size_bytes,
+        "type": DMI_MEMORY_TYPES.get(mem_type, f"Type {mem_type}" if mem_type else ""),
+        "form_factor": DMI_FORM_FACTORS.get(form, ""),
+        "speed_mts": speed,
+        "configured_mts": configured,
+        "voltage_mv": voltage,
+        "data_width": int.from_bytes(raw[0x0A:0x0C], "little") if length >= 0x0C else 0,
+        "total_width": int.from_bytes(raw[0x08:0x0A], "little") if length >= 0x0A else 0,
+    }
+
+
+def _parse_dmi_table_memory(table: bytes) -> list[dict[str, Any]]:
+    devices: list[dict[str, Any]] = []
+    offset = 0
+    while offset + 4 <= len(table):
+        length = table[offset + 1]
+        if length < 4:
+            break
+        end = offset + length
+        while end + 1 < len(table) and not (table[end] == 0 and table[end + 1] == 0):
+            end += 1
+        end = min(end + 2, len(table))
+        parsed = _parse_dmi_memory(table[offset:end])
+        if parsed:
+            devices.append(parsed)
+        if table[offset] == 127:
+            break
+        offset = end
+    return devices
 
 
 def _parse_pid_stat(stat: str) -> dict[str, Any] | None:

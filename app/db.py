@@ -71,6 +71,13 @@ ALTER TABLE disk_metrics ADD COLUMN IF NOT EXISTS write_bytes BIGINT NOT NULL DE
 ALTER TABLE net_metrics ADD COLUMN IF NOT EXISTS rx_bytes BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE net_metrics ADD COLUMN IF NOT EXISTS tx_bytes BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE system_metrics ADD COLUMN IF NOT EXISTS cpu_freq_mhz REAL;
+ALTER TABLE system_metrics ADD COLUMN IF NOT EXISTS mem_available BIGINT;
+ALTER TABLE system_metrics ADD COLUMN IF NOT EXISTS mem_cached BIGINT;
+ALTER TABLE system_metrics ADD COLUMN IF NOT EXISTS mem_buffers BIGINT;
+ALTER TABLE system_metrics ADD COLUMN IF NOT EXISTS page_in_bps REAL;
+ALTER TABLE system_metrics ADD COLUMN IF NOT EXISTS page_out_bps REAL;
+ALTER TABLE system_metrics ADD COLUMN IF NOT EXISTS swap_in_bps REAL;
+ALTER TABLE system_metrics ADD COLUMN IF NOT EXISTS swap_out_bps REAL;
 """
 
 
@@ -108,11 +115,15 @@ def insert_samples(samples: list[dict[str, Any]]) -> None:
                 """
                 INSERT INTO system_metrics (
                     ts, cpu_pct, mem_used, mem_total, swap_used, swap_total, load1,
-                    net_rx_bps, net_tx_bps, disk_read_bps, disk_write_bps, cpu_freq_mhz
+                    net_rx_bps, net_tx_bps, disk_read_bps, disk_write_bps, cpu_freq_mhz,
+                    mem_available, mem_cached, mem_buffers, page_in_bps, page_out_bps,
+                    swap_in_bps, swap_out_bps
                 ) VALUES (
                     to_timestamp(%(ts)s), %(cpu_pct)s, %(mem_used)s, %(mem_total)s,
                     %(swap_used)s, %(swap_total)s, %(load1)s, %(net_rx_bps)s,
-                    %(net_tx_bps)s, %(disk_read_bps)s, %(disk_write_bps)s, %(cpu_freq_mhz)s
+                    %(net_tx_bps)s, %(disk_read_bps)s, %(disk_write_bps)s, %(cpu_freq_mhz)s,
+                    %(mem_available)s, %(mem_cached)s, %(mem_buffers)s, %(page_in_bps)s,
+                    %(page_out_bps)s, %(swap_in_bps)s, %(swap_out_bps)s
                 )
                 ON CONFLICT (ts) DO NOTHING
                 """,
@@ -242,6 +253,8 @@ def fetch_history(max_points: int = 720) -> dict[str, Any]:
         system_rows = conn.execute(
             """
             SELECT EXTRACT(EPOCH FROM ts) AS ts, cpu_pct, mem_used, mem_total,
+                   swap_used, swap_total, mem_available, mem_cached, mem_buffers,
+                   page_in_bps, page_out_bps, swap_in_bps, swap_out_bps,
                    net_rx_bps, net_tx_bps, disk_read_bps, disk_write_bps, load1,
                    cpu_freq_mhz
             FROM system_metrics
