@@ -1250,10 +1250,14 @@ function smartOutcome(result) {
 
 function isSmartFailed(row) {
   if (!row) return false;
+  if (row.passed === true) return false;
+  const health = String(row.health || "").toUpperCase();
+  if (health === "PASSED") return false;
   if (row.passed === false) return true;
-  if (String(row.health || "").toUpperCase() === "FAILED") return true;
+  if (health === "FAILED") return true;
   const status = String(row.status || "").toLowerCase();
-  return status.includes("fail") || status.includes("error");
+  if (status.includes("without error")) return false;
+  return status.includes("fail") || /\berror\b/.test(status);
 }
 
 function isSmartPassed(row) {
