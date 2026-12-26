@@ -1606,12 +1606,14 @@ function renderSchedulesPage(data) {
   const periodic = auto.periodic || {};
 
   const banner = document.getElementById("schedules-failed-banner");
-  if (failed.length) {
-    banner.hidden = false;
+  banner.hidden = false;
+  if (auto.systemd_states_ok === false) {
+    banner.className = "fans-status-banner warn";
+    banner.textContent = "Service state unavailable — rebuild the dashboard image and recreate the container (needs nsenter + host systemctl)";
+  } else if (failed.length) {
     banner.className = "fans-status-banner bad";
     banner.textContent = `${failed.length} failed service${failed.length === 1 ? "" : "s"}: ${failed.map((row) => row.name).join(", ")}`;
   } else {
-    banner.hidden = false;
     banner.className = "fans-status-banner ok";
     banner.textContent = "No failed systemd units detected";
   }

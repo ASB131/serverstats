@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import socket
+import subprocess
 import time
 from collections import deque
 from typing import Any
@@ -2362,8 +2364,23 @@ class Collector:
         if self.automation_cache and now - self.automation_cache[0] < AUTOMATION_INTERVAL:
             return self.automation_cache[1]
         cron_jobs = self._automation_cron_jobs()
-        services = self._automation_enabled_services()
+        services = self._automation_units_from_wants(
+            self._host_join("etc", "systemd", "system", "multi-user.target.wants"),
+            ".service",
+        )
         timers = self._automation_enabled_timers()
+        unit_names = [row["name"] for row in services] + [row["name"] for row in timers]
+        states, states_ok = self._systemd_show_many(unit_names)
+        for row in services:
+            state = states.get(row["name"], {})
+            row["active"] = state.get("active") or "inactive"
+            row["sub"] = state.get("sub") or ""
+        for row in timers:
+            state = states.get(row["name"], {})
+            row["active"] = state.get("active") or "inactive"
+            row["sub"] = state.get("sub") or ""
+        services = self._sort_automation_units(services)
+        timers = self._sort_automation_units(timers)
         failed = self._automation_failed_services()
         periodic = self._automation_periodic_dirs()
         payload = {
@@ -2372,6 +2389,7 @@ class Collector:
             "timers": timers,
             "failed": failed,
             "periodic": periodic,
+            "systemd_states_ok": states_ok,
             "refreshed_at": now,
         }
         self.automation_cache = (now, payload)
@@ -2484,11 +2502,6 @@ class Collector:
                 out[key] = names
         return out
 
-    def _automation_enabled_services(self) -> list[dict[str, Any]]:
-        wants = self._host_join("etc", "systemd", "system", "multi-user.target.wants")
-        rows = self._automation_units_from_wants(wants, ".service")
-        return self._sort_automation_units(rows)
-
     def _automation_enabled_timers(self) -> list[dict[str, Any]]:
         wants = self._host_join("etc", "systemd", "system", "timers.target.wants")
         rows: list[dict[str, Any]] = []
@@ -2506,20 +2519,19 @@ class Collector:
             on_calendar = self._systemd_unit_value(timer_path, "Timer", "OnCalendar")
             boot_sec = self._systemd_unit_value(timer_path, "Timer", "OnBootSec")
             on_unit = self._systemd_unit_value(timer_path, "Timer", "Unit") or name[: -len(".timer")] + ".service"
-            runtime = self._systemd_runtime_state(name)
             rows.append(
                 {
                     "name": name,
                     "description": meta.get("description") or "",
                     "enabled": True,
-                    "active": runtime.get("active") or "unknown",
-                    "sub": runtime.get("sub") or "",
+                    "active": "unknown",
+                    "sub": "",
                     "on_calendar": on_calendar or boot_sec or "",
                     "unit": on_unit,
                     "pinned": name in PINNED_SYSTEMD_UNITS or on_unit in PINNED_SYSTEMD_UNITS,
                 }
             )
-        return self._sort_automation_units(rows)
+        return rows
 
     def _automation_units_from_wants(self, wants_dir: str, suffix: str) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -2533,41 +2545,44 @@ class Collector:
             if not name.endswith(suffix):
                 continue
             meta = self._systemd_unit_meta(name)
-            runtime = self._systemd_runtime_state(name)
             rows.append(
                 {
                     "name": name,
                     "description": meta.get("description") or "",
                     "enabled": True,
-                    "active": runtime.get("active") or "inactive",
-                    "sub": runtime.get("sub") or "",
+                    "active": "inactive",
+                    "sub": "",
                     "pinned": name in PINNED_SYSTEMD_UNITS,
                 }
             )
         return rows
 
     def _automation_failed_services(self) -> list[dict[str, Any]]:
-        units_dir = self._host_join("run", "systemd", "units")
+        stdout = self._run_host_systemctl(
+            ["list-units", "--state=failed", "--no-pager", "--plain", "--no-legend"],
+            timeout=30,
+        )
+        if stdout is None:
+            return []
         failed: list[dict[str, Any]] = []
-        if not os.path.isdir(units_dir):
-            return failed
-        try:
-            names = os.listdir(units_dir)
-        except OSError:
-            return failed
-        for name in sorted(names):
-            if not name.endswith(".service"):
+        for line in stdout.strip().splitlines():
+            line = line.strip()
+            if not line:
                 continue
-            runtime = self._systemd_runtime_state(name)
-            if runtime.get("active") != "failed":
+            parts = line.split(None, 4)
+            if len(parts) < 4:
                 continue
-            meta = self._systemd_unit_meta(name)
+            name = parts[0]
+            sub = parts[3]
+            desc = parts[4] if len(parts) > 4 else ""
+            if not desc:
+                desc = self._systemd_unit_meta(name).get("description") or ""
             failed.append(
                 {
                     "name": name,
-                    "description": meta.get("description") or "",
+                    "description": desc,
                     "active": "failed",
-                    "sub": runtime.get("sub") or "",
+                    "sub": sub,
                 }
             )
         return failed
@@ -2581,37 +2596,82 @@ class Collector:
             ),
         )
 
-    def _systemd_runtime_state(self, unit: str) -> dict[str, str]:
-        candidates = [
-            self._host_join("run", "systemd", "units", unit),
-            self._host_join("run", "systemd", "transient", unit),
-        ]
-        path = ""
-        for candidate in candidates:
-            try:
-                if os.path.isfile(candidate) or os.path.islink(candidate):
-                    path = candidate
-                    break
-            except OSError:
-                continue
-        if not path:
-            return {"active": "inactive", "sub": "", "load": "not-found"}
-        state: dict[str, str] = {}
+    def _host_systemctl_argv(self) -> list[str]:
+        if os.path.isfile(self._host_join("usr", "bin", "systemctl")):
+            return ["/usr/bin/systemctl"]
+        if os.path.isfile(self._host_join("bin", "systemctl")):
+            return ["/bin/systemctl"]
+        return []
+
+    def _run_host_systemctl(self, args: list[str], timeout: float = 45) -> str | None:
+        nsenter = shutil.which("nsenter")
+        systemctl = self._host_systemctl_argv()
+        if not nsenter or not systemctl:
+            return None
+        cmd = [nsenter, "-t", "1", "-m", "-p", "-i", "--", *systemctl, *args]
         try:
-            for line in _read_text(path).splitlines():
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, value = line.split("=", 1)
-                if key in {"ActiveState", "SubState", "LoadState", "UnitFileState"}:
-                    state[key] = value.strip()
-        except OSError:
-            return {"active": "unknown", "sub": "", "load": ""}
-        return {
-            "active": state.get("ActiveState", "inactive"),
-            "sub": state.get("SubState", ""),
-            "load": state.get("LoadState", ""),
-            "unit_file": state.get("UnitFileState", ""),
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                errors="replace",
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if proc.returncode != 0:
+            return None
+        return proc.stdout
+
+    def _parse_systemctl_show_block(self, block: str) -> dict[str, str]:
+        state = {"active": "inactive", "sub": "", "load": ""}
+        for line in block.splitlines():
+            if not line or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            if key == "ActiveState":
+                state["active"] = value.strip()
+            elif key == "SubState":
+                state["sub"] = value.strip()
+            elif key == "LoadState":
+                state["load"] = value.strip()
+        return state
+
+    def _systemd_show_many(self, units: list[str]) -> tuple[dict[str, dict[str, str]], bool]:
+        ordered = list(dict.fromkeys(unit for unit in units if unit))
+        states: dict[str, dict[str, str]] = {
+            unit: {"active": "inactive", "sub": "", "load": "not-found"} for unit in ordered
         }
+        if not ordered:
+            return states, True
+        ok = False
+        chunk_size = 40
+        for offset in range(0, len(ordered), chunk_size):
+            chunk = ordered[offset : offset + chunk_size]
+            stdout = self._run_host_systemctl(
+                [
+                    "show",
+                    "--no-pager",
+                    *chunk,
+                    "--property=ActiveState",
+                    "--property=SubState",
+                    "--property=LoadState",
+                ],
+                timeout=60,
+            )
+            if stdout is None:
+                continue
+            ok = True
+            blocks = [block.strip() for block in stdout.strip().split("\n\n") if block.strip()]
+            if len(blocks) == len(chunk):
+                pairs = zip(chunk, blocks, strict=False)
+            elif len(chunk) == 1 and blocks:
+                pairs = [(chunk[0], blocks[0])]
+            else:
+                pairs = zip(chunk, blocks, strict=False)
+            for unit, block in pairs:
+                states[unit] = self._parse_systemctl_show_block(block)
+        return states, ok
 
     def _systemd_unit_meta(self, unit: str) -> dict[str, str]:
         path = self._resolve_systemd_unit_path(unit)
