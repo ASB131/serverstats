@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import errno
 import json
 import os
@@ -89,6 +90,14 @@ PINNED_SYSTEMD_UNITS = frozenset(
 _CRON_ENV_LINE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PWM_REF = re.compile(r"^hwmon\d+/pwm\d+$", re.IGNORECASE)
 _SYSFS_PWM_WRITE = re.compile(r"^/sys/class/hwmon/hwmon\d+/pwm\d+(_enable)?$", re.IGNORECASE)
+_FANCONTROL_TUNABLE = (
+    ("mintemp", "MINTEMP"),
+    ("maxtemp", "MAXTEMP"),
+    ("minstart", "MINSTART"),
+    ("minstop", "MINSTOP"),
+    ("minpwm", "MINPWM"),
+    ("maxpwm", "MAXPWM"),
+)
 
 _CRON_DOW_NAMES = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 
@@ -128,6 +137,27 @@ def _cron_time_label(minute: str, hour: str) -> str:
     if minute.isdigit() and hour == "*":
         return f"every hour at :{int(minute):02d}"
     return f"at {hour}:{minute}"
+
+
+def _fancontrol_set_map_value(line: str, pwm_ref: str, value: int) -> str:
+    key, _, rest = line.partition("=")
+    if not key:
+        return line
+    tokens = rest.split()
+    updated: list[str] = []
+    found = False
+    for token in tokens:
+        if "=" not in token:
+            continue
+        ref, _old = token.split("=", 1)
+        if ref == pwm_ref:
+            updated.append(f"{ref}={int(value)}")
+            found = True
+        else:
+            updated.append(token)
+    if not found:
+        updated.append(f"{pwm_ref}={int(value)}")
+    return f"{key.strip()}=" + " ".join(updated)
 
 
 def _humanize_cron_schedule(schedule: str) -> str:
@@ -1934,6 +1964,84 @@ class Collector:
             "duty_pct": round((duty_raw / 255.0) * 100.0, 1),
             "enable": self._read_sysfs_int(enable_path) if os.path.exists(enable_path) else enable,
         }
+
+    def _write_host_etc_fancontrol(self, content: str) -> str:
+        content = content.replace("\r\n", "\n").replace("\r", "\n")
+        nsenter = shutil.which("nsenter")
+        if not nsenter:
+            raise OSError(errno.EROFS, "nsenter not available")
+        encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
+        backup = f"/etc/fancontrol.bak.dashboard.{int(time.time())}"
+        script = (
+            f"cp /etc/fancontrol {backup} && "
+            f"printf '%s' '{encoded}' | base64 -d > /etc/fancontrol.tmp.dashboard && "
+            f"mv /etc/fancontrol.tmp.dashboard /etc/fancontrol"
+        )
+        proc = subprocess.run(
+            [nsenter, "-t", "1", "-m", "--", "sh", "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            errors="replace",
+        )
+        if proc.returncode != 0:
+            message = (proc.stderr or proc.stdout or "fancontrol write failed").strip()
+            raise OSError(errno.EIO, message)
+        return backup
+
+    def update_fancontrol_channel(self, pwm_ref: str, updates: dict[str, int]) -> dict[str, Any]:
+        pwm_ref = (pwm_ref or "").strip()
+        if not _PWM_REF.match(pwm_ref):
+            raise ValueError("invalid pwm reference")
+        allowed = {name for name, _key in _FANCONTROL_TUNABLE}
+        filtered = {key: int(value) for key, value in updates.items() if key in allowed}
+        if not filtered:
+            raise ValueError("no settings to update")
+        config_path = os.path.join(HOST_ROOT, "etc", "fancontrol")
+        if not os.path.isfile(config_path):
+            raise ValueError("fancontrol config not found on host")
+        config = self._read_fancontrol_config()
+        maps = config.get("maps") or {}
+        if pwm_ref not in (maps.get("FCTEMPS") or {}):
+            raise ValueError("pwm channel is not configured in fancontrol")
+        reverse = {name: map_key for name, map_key in _FANCONTROL_TUNABLE}
+
+        def current(map_key: str) -> int | None:
+            return _map_int(maps.get(map_key) or {}, pwm_ref)
+
+        mintemp = filtered.get("mintemp", current("MINTEMP"))
+        maxtemp = filtered.get("maxtemp", current("MAXTEMP"))
+        if mintemp is None or maxtemp is None:
+            raise ValueError("MINTEMP and MAXTEMP must be set for this channel")
+        if mintemp >= maxtemp:
+            raise ValueError("MINTEMP must be less than MAXTEMP")
+        for pwm_field in ("minpwm", "maxpwm", "minstart", "minstop"):
+            if pwm_field in filtered and not 0 <= filtered[pwm_field] <= 255:
+                raise ValueError(f"{pwm_field} must be between 0 and 255")
+
+        key_to_field = {map_key: name for name, map_key in _FANCONTROL_TUNABLE}
+        text = _read_text(config_path).replace("\r\n", "\n").replace("\r", "\n")
+        lines = text.splitlines()
+        out_lines: list[str] = []
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or "=" not in stripped:
+                out_lines.append(line)
+                continue
+            map_key = stripped.split("=", 1)[0].strip()
+            field = key_to_field.get(map_key)
+            if field and field in filtered:
+                out_lines.append(_fancontrol_set_map_value(stripped, pwm_ref, filtered[field]))
+            else:
+                out_lines.append(line)
+        new_text = "\n".join(out_lines)
+        if text.endswith("\n"):
+            new_text += "\n"
+        backup = self._write_host_etc_fancontrol(new_text)
+        restarted = self._run_host_systemctl(["restart", "fancontrol.service"], timeout=30) is not None
+        if not restarted:
+            raise OSError(errno.EIO, "fancontrol service restart failed")
+        return {"pwm": pwm_ref, "updated": filtered, "backup": backup, "restarted": True}
 
     def _disk_io(self, now: float) -> list[dict[str, Any]]:
         disks: list[dict[str, Any]] = []

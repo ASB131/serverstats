@@ -967,11 +967,31 @@
         <button type="button" class="modal-close" data-action="fan-modal-close" aria-label="Close">×</button>
       </header>
       <p id="fan-modal-subtitle" class="hint"></p>
-      <p class="fan-modal-note">Sets PWM to 100% in manual mode to identify the fan. fancontrol may override this on its next cycle.</p>
-      <div class="modal-actions">
-        <button type="button" class="btn primary" id="fan-modal-test">Test at 100%</button>
-        <button type="button" class="btn" data-action="fan-modal-close">Close</button>
-      </div>
+
+      <section class="fan-modal-section">
+        <h3>Fancontrol curve</h3>
+        <p class="fan-modal-note">Values are read from <code>/etc/fancontrol</code>. Save writes that file, backs it up, and restarts <code>fancontrol</code>. PWM ramps linearly between min and max temp every <span id="fan-modal-interval">—</span>s.</p>
+        <form id="fancontrol-form" class="fancontrol-form">
+          <label>MINTEMP °C<input type="number" name="mintemp" min="0" max="150" step="1" required /></label>
+          <label>MAXTEMP °C<input type="number" name="maxtemp" min="0" max="150" step="1" required /></label>
+          <label>MINPWM (0–255)<input type="number" name="minpwm" min="0" max="255" step="1" required /></label>
+          <label>MAXPWM (0–255)<input type="number" name="maxpwm" min="0" max="255" step="1" required /></label>
+          <label>MINSTART<input type="number" name="minstart" min="0" max="255" step="1" required /></label>
+          <label>MINSTOP<input type="number" name="minstop" min="0" max="255" step="1" required /></label>
+        </form>
+        <div class="modal-actions">
+          <button type="submit" form="fancontrol-form" class="btn primary" id="fan-modal-save">Save fancontrol</button>
+        </div>
+      </section>
+
+      <section class="fan-modal-section">
+        <h3>Identify fan</h3>
+        <p class="fan-modal-note">Sets PWM to 100% in manual mode briefly. fancontrol may override on its next cycle.</p>
+        <div class="modal-actions">
+          <button type="button" class="btn" id="fan-modal-test">Test at 100%</button>
+          <button type="button" class="btn" data-action="fan-modal-close">Close</button>
+        </div>
+      </section>
       <p id="fan-modal-status" class="fan-modal-status" hidden></p>
     </div>
   </div>

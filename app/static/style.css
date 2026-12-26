@@ -388,7 +388,9 @@ th.sortable.sorted.asc::after { content: " ↑"; }
 }
 .modal-panel {
   position: relative;
-  width: min(100%, 420px);
+  width: min(100%, 480px);
+  max-height: min(92vh, 720px);
+  overflow-y: auto;
   border-radius: 14px;
   border: 1px solid var(--line);
   background: #fff;
@@ -413,11 +415,46 @@ th.sortable.sorted.asc::after { content: " ↑"; }
   cursor: pointer;
   padding: 0 4px;
 }
+.fan-modal-section {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.fan-modal-section h3 {
+  margin: 0 0 6px;
+  font-size: 0.98rem;
+}
 .fan-modal-note {
   font-size: 0.88rem;
   color: var(--muted);
   margin: 10px 0 16px;
   line-height: 1.45;
+}
+.fan-modal-note code {
+  font-size: 0.82rem;
+}
+.fancontrol-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin-bottom: 12px;
+}
+@media (max-width: 480px) {
+  .fancontrol-form { grid-template-columns: 1fr; }
+}
+.fancontrol-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.fancontrol-form input {
+  font: inherit;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
 }
 .modal-actions {
   display: flex;

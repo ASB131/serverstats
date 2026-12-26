@@ -1462,6 +1462,17 @@ function fanChannelTitle(channel) {
   return parts.join(" · ") || channel.pwm || "Fan channel";
 }
 
+function fillFancontrolForm(channel) {
+  const form = document.getElementById("fancontrol-form");
+  if (!form) return;
+  const fields = ["mintemp", "maxtemp", "minpwm", "maxpwm", "minstart", "minstop"];
+  for (const name of fields) {
+    const input = form.elements.namedItem(name);
+    if (!input || channel[name] == null) continue;
+    input.value = String(channel[name]);
+  }
+}
+
 function openFanSettingsModal(channel) {
   fanModalState.channel = channel;
   fanModalState.snapshot = {
@@ -1471,8 +1482,44 @@ function openFanSettingsModal(channel) {
   };
   document.getElementById("fan-modal-title").textContent = fanChannelTitle(channel);
   document.getElementById("fan-modal-subtitle").textContent = fanTempSensorLabel(channel);
+  const interval = state.lastLive?.data?.fans?.fancontrol?.interval;
+  document.getElementById("fan-modal-interval").textContent = interval != null ? String(interval) : "—";
+  fillFancontrolForm(channel);
   setFanModalStatus("", "");
   document.getElementById("fan-settings-modal").hidden = false;
+}
+
+async function saveFancontrolSettings(event) {
+  event.preventDefault();
+  const channel = fanModalState.channel;
+  if (!channel?.pwm) return;
+  const form = event.target;
+  const body = { pwm: channel.pwm };
+  for (const name of ["mintemp", "maxtemp", "minpwm", "maxpwm", "minstart", "minstop"]) {
+    const input = form.elements.namedItem(name);
+    if (!input || input.value === "") continue;
+    body[name] = Number(input.value);
+  }
+  const saveBtn = document.getElementById("fan-modal-save");
+  saveBtn.disabled = true;
+  setFanModalStatus("Saving to /etc/fancontrol…", "");
+  try {
+    const response = await fetch("/api/fans/fancontrol", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const detail = payload.detail;
+      throw new Error(typeof detail === "string" ? detail : response.statusText || "Save failed");
+    }
+    setFanModalStatus(`Saved. Backup: ${payload.backup || "on host"}. fancontrol restarted.`, "ok");
+  } catch (err) {
+    setFanModalStatus(err.message || "Could not save fancontrol", "bad");
+  } finally {
+    saveBtn.disabled = false;
+  }
 }
 
 async function closeFanSettingsModal() {
@@ -1508,6 +1555,7 @@ async function runFanTestFull() {
 }
 
 function initFanSettingsModal() {
+  document.getElementById("fancontrol-form")?.addEventListener("submit", saveFancontrolSettings);
   document.getElementById("fan-modal-test")?.addEventListener("click", () => {
     runFanTestFull();
   });

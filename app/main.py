@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -337,6 +337,47 @@ async def fan_pwm(body: FanPwmRequest) -> dict[str, Any]:
             duty_raw=body.duty_raw,
             enable=body.enable,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+class FancontrolChannelUpdate(BaseModel):
+    pwm: str = Field(..., min_length=3, max_length=64)
+    mintemp: int | None = Field(default=None, ge=0, le=150)
+    maxtemp: int | None = Field(default=None, ge=0, le=150)
+    minstart: int | None = Field(default=None, ge=0, le=255)
+    minstop: int | None = Field(default=None, ge=0, le=255)
+    minpwm: int | None = Field(default=None, ge=0, le=255)
+    maxpwm: int | None = Field(default=None, ge=0, le=255)
+
+    @model_validator(mode="after")
+    def require_fields(self) -> FancontrolChannelUpdate:
+        if all(
+            value is None
+            for value in (
+                self.mintemp,
+                self.maxtemp,
+                self.minstart,
+                self.minstop,
+                self.minpwm,
+                self.maxpwm,
+            )
+        ):
+            raise ValueError("at least one fancontrol field is required")
+        return self
+
+
+@app.post("/api/fans/fancontrol")
+async def fancontrol_update(body: FancontrolChannelUpdate) -> dict[str, Any]:
+    updates: dict[str, int] = {}
+    for key in ("mintemp", "maxtemp", "minstart", "minstop", "minpwm", "maxpwm"):
+        value = getattr(body, key)
+        if value is not None:
+            updates[key] = value
+    try:
+        return await asyncio.to_thread(collector.update_fancontrol_channel, body.pwm, updates)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except OSError as exc:
