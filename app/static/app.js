@@ -1248,6 +1248,30 @@ function smartOutcome(result) {
   return result.status || "—";
 }
 
+function isSmartFailed(row) {
+  if (!row) return false;
+  if (row.passed === false) return true;
+  if (String(row.health || "").toUpperCase() === "FAILED") return true;
+  const status = String(row.status || "").toLowerCase();
+  return status.includes("fail") || status.includes("error");
+}
+
+function isSmartPassed(row) {
+  if (!row) return false;
+  if (row.passed === true) return true;
+  if (String(row.health || "").toUpperCase() === "PASSED") return true;
+  const status = String(row.status || "").toLowerCase();
+  return status.includes("completed without error") || status.includes("pass");
+}
+
+function driveSmartCardClass(smart) {
+  const tests = [(smart && smart.short), (smart && smart.long)].filter(Boolean);
+  if (!tests.length) return "";
+  if (tests.some(isSmartFailed)) return "drive-card-smart-fail";
+  if (tests.every(isSmartPassed)) return "drive-card-smart-pass";
+  return "";
+}
+
 function smartSerial(disk) {
   const smart = disk.smart || {};
   const row = smart.latest || smart.short || smart.long;
@@ -1367,7 +1391,8 @@ function renderDrivesPage(payload) {
       `${part.name} ${fmtBytes(part.size_bytes || 0)}${part.mounts && part.mounts.length ? ` · ${part.mounts.join(", ")}` : ""}`
     )).join(" · ");
     const serial = smartSerial(disk);
-    return `<article class="drive-card">
+    const smartClass = driveSmartCardClass(disk.smart);
+    return `<article class="drive-card${smartClass ? ` ${smartClass}` : ""}">
       <h3>${title}${disk.label ? ` <span class="sub">${disk.name}</span>` : ""}</h3>
       <div class="drive-columns">
         ${renderDriveInfoColumn(disk, temp, serial, parts, disk.filesystems || [])}

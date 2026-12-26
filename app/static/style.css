@@ -333,6 +333,22 @@ th.sortable.sorted.asc::after { content: " ↑"; }
   background: #fff;
   box-shadow: var(--shadow);
 }
+.drive-card.drive-card-smart-pass {
+  background: #eef9f4;
+  border-color: #c5e8d6;
+}
+.drive-card.drive-card-smart-fail {
+  background: #fff1f1;
+  border-color: #f3c9c9;
+}
+.drive-card.drive-card-smart-pass .drive-col,
+.drive-card.drive-card-smart-pass .drive-smart-block {
+  background: rgba(255, 255, 255, 0.55);
+}
+.drive-card.drive-card-smart-fail .drive-col,
+.drive-card.drive-card-smart-fail .drive-smart-block {
+  background: rgba(255, 255, 255, 0.55);
+}
 .drive-card h3 { margin: 0 0 10px; }
 .drive-columns {
   display: grid;
