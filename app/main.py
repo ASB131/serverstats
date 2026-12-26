@@ -88,8 +88,11 @@ async def sampler_loop() -> None:
 
         await sync_speedtest(system)
 
+        disks = [dict(disk) for disk in system.get("disks") or []]
+        collector.filesystems_for_disks(disks, collector.disk_usage)
         snapshot = {
             **system,
+            "disks": disks,
             "disk_usage": collector.disk_usage,
             "processes": processes,
             "connections": connections,

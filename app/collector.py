@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from app.config import DOCKER_SOCK, HOST_PROC, HOST_ROOT, HOST_SYS, SPEEDTEST_PATH
+from app.config import DOCKER_SOCK, DRIVE_TEMP_INTERVAL, HOST_PROC, HOST_ROOT, HOST_SYS, SPEEDTEST_PATH
 from app.sockstats import tcp_byte_stats
 
 
@@ -90,6 +90,8 @@ class Collector:
         self.prev_container: dict[str, dict[str, float]] = {}
         self.container_hist: dict[str, deque[tuple[float, float, float, float]]] = {}
         self.disk_usage: list[dict[str, Any]] = []
+        self.drive_temps: list[dict[str, Any]] = []
+        self.drive_temps_at = 0.0
         self.prev_vmstat: tuple[dict[str, int], float] | None = None
         self.speedtest_cache: tuple[float, dict[str, Any]] | None = None
         self.page_size = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
@@ -1323,6 +1325,9 @@ class Collector:
     def _temps(self) -> list[dict[str, Any]]:
         temps: list[dict[str, Any]] = []
         disk_labels = self._disk_labels()
+        now = time.time()
+        refresh_drive_temps = (now - self.drive_temps_at) >= DRIVE_TEMP_INTERVAL or not self.drive_temps_at
+        drive_temps: list[dict[str, Any]] = []
         hwmon_root = os.path.join(HOST_SYS, "class", "hwmon")
         try:
             chips = os.listdir(hwmon_root)
@@ -1330,6 +1335,9 @@ class Collector:
             chips = []
         for chip in chips:
             base = os.path.join(hwmon_root, chip)
+            block = self._hwmon_block(base)
+            if block and not refresh_drive_temps:
+                continue
             try:
                 chip_name = _read_text(os.path.join(base, "name")).strip()
             except OSError:
@@ -1352,10 +1360,17 @@ class Collector:
                     label = f"{chip_name} {_read_text(label_path).strip()}"
                 except OSError:
                     label = f"{chip_name} {prefix}"
-                block = self._hwmon_block(base)
                 if block:
                     label = disk_labels.get(block) or block
-                temps.append({"label": label, "celsius": raw / 1000.0})
+                reading = {"label": label, "celsius": raw / 1000.0}
+                if block:
+                    drive_temps.append(reading)
+                else:
+                    temps.append(reading)
+        if refresh_drive_temps:
+            self.drive_temps = drive_temps
+            self.drive_temps_at = now
+        temps.extend(self.drive_temps)
 
         thermal_root = os.path.join(HOST_SYS, "class", "thermal")
         try:
@@ -1601,6 +1616,18 @@ class Collector:
         if os.path.exists(os.path.join(sys_class, rel)):
             return rel
         return None
+
+    def filesystems_for_disks(self, disks: list[dict[str, Any]], usage: list[dict[str, Any]]) -> None:
+        for disk in disks:
+            disk["filesystems"] = []
+        for fs in usage or []:
+            block = self._resolve_block(str(fs.get("device") or ""))
+            if not block:
+                continue
+            ancestors = self._block_ancestors(block)
+            for disk in disks:
+                if disk.get("name") in ancestors:
+                    disk.setdefault("filesystems", []).append(fs)
 
     def _block_ancestors(self, name: str) -> set[str]:
         found: set[str] = set()

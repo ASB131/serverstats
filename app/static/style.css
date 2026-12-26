@@ -341,6 +341,7 @@ th.sortable.sorted.asc::after { content: " ↑"; }
 }
 .drive-meta small { display: block; }
 .drive-parts { margin-top: 10px; }
+.drive-filesystems { margin-top: 12px; }
 .fs-list { display: flex; flex-direction: column; gap: 14px; }
 .fs-row {
   display: grid;

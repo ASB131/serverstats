@@ -1235,6 +1235,22 @@ function driveTemp(disk, temps) {
   return match ? match.celsius : null;
 }
 
+function renderDriveFilesystems(filesystems) {
+  if (!filesystems.length) return "";
+  return `<div class="drive-filesystems fs-list">${filesystems.map((fs) => {
+    const pct = Math.max(0, Math.min(100, Number(fs.used_pct) || 0));
+    const tone = pct >= 90 ? "bad" : pct >= 80 ? "warn" : "";
+    return `<div class="fs-row">
+      <div class="fs-name">
+        <strong>${fs.mount}</strong>
+        <small>${fs.device}${fs.fstype ? ` · ${fs.fstype}` : ""}</small>
+        <div class="progress ${tone}"><span style="width:${pct}%"></span></div>
+      </div>
+      <div class="fs-stats">${fmtFs(fs.used)}/${fmtFs(fs.total)} - ${fmtFs(fs.free)} free</div>
+    </div>`;
+  }).join("")}</div>`;
+}
+
 function renderDrivesPage(payload) {
   const data = payload.data || {};
   const disks = data.disks || [];
@@ -1290,24 +1306,9 @@ function renderDrivesPage(payload) {
       <div class="progress ${tone}"><span style="width:${util}%"></span></div>
       <div class="drive-meta">${meta.map(([label, value]) => `<div><small>${label}</small><strong>${value}</strong></div>`).join("")}</div>
       ${parts ? `<div class="drive-parts"><small>Partitions</small><div>${parts}</div></div>` : ""}
+      ${renderDriveFilesystems(disk.filesystems || [])}
     </article>`;
   }).join("") || "No drives reported";
-
-  const filesystems = data.disk_usage || [];
-  document.getElementById("drives-filesystems").innerHTML = filesystems.length
-    ? filesystems.map((fs) => {
-        const pct = Math.max(0, Math.min(100, Number(fs.used_pct) || 0));
-        const tone = pct >= 90 ? "bad" : pct >= 80 ? "warn" : "";
-        return `<div class="fs-row">
-          <div class="fs-name">
-            <strong>${fs.mount}</strong>
-            <small>${fs.device}${fs.fstype ? ` · ${fs.fstype}` : ""}</small>
-            <div class="progress ${tone}"><span style="width:${pct}%"></span></div>
-          </div>
-          <div class="fs-stats">${fmtFs(fs.used)}/${fmtFs(fs.total)} - ${fmtFs(fs.free)} free</div>
-        </div>`;
-      }).join("")
-    : "Waiting for first capacity refresh";
 
   renderDrivesLiveCharts();
   if (state.lastHistory) renderDrivesHistory(state.lastHistory);
