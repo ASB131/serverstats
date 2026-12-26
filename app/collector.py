@@ -2382,13 +2382,11 @@ class Collector:
         services = self._sort_automation_units(services)
         timers = self._sort_automation_units(timers)
         failed = self._automation_failed_services()
-        periodic = self._automation_periodic_dirs()
         payload = {
             "cron": cron_jobs,
             "services": services,
             "timers": timers,
             "failed": failed,
-            "periodic": periodic,
             "systemd_states_ok": states_ok,
             "refreshed_at": now,
         }
@@ -2481,26 +2479,6 @@ class Collector:
                 }
             )
         return rows
-
-    def _automation_periodic_dirs(self) -> dict[str, list[str]]:
-        out: dict[str, list[str]] = {}
-        for key in ("hourly", "daily", "weekly", "monthly"):
-            path = self._host_join("etc", f"cron.{key}")
-            if not os.path.isdir(path):
-                continue
-            names: list[str] = []
-            try:
-                for name in sorted(os.listdir(path)):
-                    if name.startswith("."):
-                        continue
-                    full = os.path.join(path, name)
-                    if os.path.isfile(full) or os.path.islink(full):
-                        names.append(name)
-            except OSError:
-                continue
-            if names:
-                out[key] = names
-        return out
 
     def _automation_enabled_timers(self) -> list[dict[str, Any]]:
         wants = self._host_join("etc", "systemd", "system", "timers.target.wants")

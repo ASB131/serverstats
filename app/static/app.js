@@ -1603,8 +1603,6 @@ function renderSchedulesPage(data) {
   const timers = auto.timers || [];
   const services = auto.services || [];
   const failed = auto.failed || [];
-  const periodic = auto.periodic || {};
-
   const banner = document.getElementById("schedules-failed-banner");
   banner.hidden = false;
   if (auto.systemd_states_ok === false) {
@@ -1667,19 +1665,6 @@ function renderSchedulesPage(data) {
     )).join("");
   }
 
-  const periodicPanel = document.getElementById("schedules-periodic-panel");
-  const periodicEl = document.getElementById("schedules-periodic");
-  const periodicKeys = Object.keys(periodic);
-  if (!periodicKeys.length) {
-    periodicPanel.hidden = true;
-    periodicEl.innerHTML = "";
-  } else {
-    periodicPanel.hidden = false;
-    periodicEl.innerHTML = periodicKeys.map((key) => {
-      const items = periodic[key] || [];
-      return `<div><strong>cron.${htmlEscape(key)}</strong> — ${items.map((name) => htmlEscape(name)).join(", ")}</div>`;
-    }).join("");
-  }
 }
 
 function renderFansPage(data) {
