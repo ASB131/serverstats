@@ -1694,10 +1694,15 @@ class Collector:
     def _fan_temp_source_summary(self, temp_chip: str, temp_chip_name: str, temp_label: str) -> str:
         known = {
             "SYSTIN": "Motherboard case air (SYSTIN)",
-            "CPUTIN": "CPU socket (CPUTIN)",
+            "CPUTIN": "CPU socket thermistor (CPUTIN)",
         }
         if temp_label in known:
             return known[temp_label]
+        if temp_chip_name == "coretemp":
+            if temp_label.startswith("Package"):
+                return "CPU package (coretemp)"
+            if temp_label.startswith("Core"):
+                return f"CPU {temp_label} (coretemp)"
         if temp_chip_name == "drivetemp":
             disk = self._hwmon_disk_label(temp_chip)
             return f"Drive heat — {disk}" if disk else "Drive temperature (drivetemp)"
