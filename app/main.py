@@ -21,6 +21,7 @@ LIVE_HISTORY = 120
 CPU_LIVE_HISTORY = 300
 RAM_LIVE_HISTORY = 300
 NET_LIVE_HISTORY = 300
+DRIVE_LIVE_HISTORY = 300
 
 
 class Hub:
@@ -59,6 +60,7 @@ live_points: deque[dict[str, Any]] = deque(maxlen=LIVE_HISTORY)
 cpu_live_points: deque[dict[str, Any]] = deque(maxlen=CPU_LIVE_HISTORY)
 ram_live_points: deque[dict[str, Any]] = deque(maxlen=RAM_LIVE_HISTORY)
 net_live_points: deque[dict[str, Any]] = deque(maxlen=NET_LIVE_HISTORY)
+drive_live_points: deque[dict[str, Any]] = deque(maxlen=DRIVE_LIVE_HISTORY)
 pending_samples: list[dict[str, Any]] = []
 pending_lock = asyncio.Lock()
 
@@ -146,6 +148,23 @@ async def sampler_loop() -> None:
                 "drop_ps": network.get("drop_ps"),
             }
         )
+        drive_live_points.append(
+            {
+                "ts": system["ts"],
+                "disk_read_bps": system["disk_read_bps"],
+                "disk_write_bps": system["disk_write_bps"],
+                "disks": [
+                    {
+                        "name": disk.get("name"),
+                        "label": disk.get("label"),
+                        "read_bps": disk.get("read_bps"),
+                        "write_bps": disk.get("write_bps"),
+                        "util_pct": disk.get("util_pct"),
+                    }
+                    for disk in system.get("disks") or []
+                ],
+            }
+        )
         cpu_live_points.append(
             {
                 "ts": system["ts"],
@@ -210,6 +229,7 @@ async def sampler_loop() -> None:
                     "cpu_sparklines": list(cpu_live_points),
                     "ram_sparklines": list(ram_live_points),
                     "net_sparklines": list(net_live_points),
+                    "drive_sparklines": list(drive_live_points),
                 }
             )
 
@@ -296,6 +316,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     "cpu_sparklines": list(cpu_live_points),
                     "ram_sparklines": list(ram_live_points),
                     "net_sparklines": list(net_live_points),
+                    "drive_sparklines": list(drive_live_points),
                 }
             )
         while True:

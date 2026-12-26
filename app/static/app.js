@@ -54,6 +54,7 @@ const els = {
   pageCpu: document.getElementById("page-cpu"),
   pageRam: document.getElementById("page-ram"),
   pageNetwork: document.getElementById("page-network"),
+  pageDrives: document.getElementById("page-drives"),
 };
 
 document.getElementById("proc-filter").addEventListener("input", (event) => {
@@ -1033,12 +1034,9 @@ function renderNetworkPage(data) {
 
   renderSpeedtest(net.speedtest || {});
 
-  const visibleIfaces = interfaces.filter((iface) => {
-    if (iface.name === "lo" || iface.name.startsWith("veth")) return false;
-    if (state.hideVirtualIfaces && !iface.physical) return false;
-    return true;
-  });
-  const overall = visibleIfaces.reduce((sum, iface) => {
+  const listedIfaces = interfaces.filter((iface) => iface.name !== "lo" && !iface.name.startsWith("veth"));
+  const visibleIfaces = listedIfaces.filter((iface) => !state.hideVirtualIfaces || iface.physical);
+  const overall = listedIfaces.reduce((sum, iface) => {
     const total = state.ifaceTotals[iface.name] || {};
     sum.rx_bps += Number(iface.rx_bps || 0);
     sum.tx_bps += Number(iface.tx_bps || 0);
@@ -1055,7 +1053,7 @@ function renderNetworkPage(data) {
       rx_bps: overall.rx_bps,
       tx_bps: overall.tx_bps,
       speed_mbps: gatewaySpeed || overall.speed,
-      state: `${visibleIfaces.length} shown`,
+      state: `${listedIfaces.length} interfaces`,
     }, { rx_bytes: overall.rx_bytes, tx_bytes: overall.tx_bytes }, true),
     ...visibleIfaces.map((iface) => renderIfaceRow(iface, state.ifaceTotals[iface.name] || {})),
   ].join("") || "No interfaces reported";
@@ -1227,12 +1225,143 @@ function renderNetworkHistory(history) {
   });
 }
 
+function driveLivePoints() {
+  return (state.lastLive && state.lastLive.drive_sparklines) || [];
+}
+
+function driveTemp(disk, temps) {
+  const names = [disk.name, disk.label].filter(Boolean);
+  const match = (temps || []).find((temp) => names.some((name) => String(temp.label || "").includes(name)));
+  return match ? match.celsius : null;
+}
+
+function renderDrivesPage(payload) {
+  const data = payload.data || {};
+  const disks = data.disks || [];
+  const temps = data.temps || [];
+  const readIops = disks.reduce((sum, disk) => sum + Number(disk.read_iops || 0), 0);
+  const writeIops = disks.reduce((sum, disk) => sum + Number(disk.write_iops || 0), 0);
+  const capacity = disks.reduce((sum, disk) => sum + Number(disk.size_bytes || 0), 0);
+  const busiest = [...disks].sort((a, b) => Number(b.util_pct || 0) - Number(a.util_pct || 0))[0];
+  document.getElementById("drives-page-read").textContent = fmtRate(data.disk_read_bps || 0);
+  document.getElementById("drives-page-read-sub").textContent = `${readIops.toFixed(0)} IOPS`;
+  document.getElementById("drives-page-write").textContent = fmtRate(data.disk_write_bps || 0);
+  document.getElementById("drives-page-write-sub").textContent = `${writeIops.toFixed(0)} IOPS`;
+  document.getElementById("drives-page-count").textContent = String(disks.length);
+  document.getElementById("drives-page-count-sub").textContent = capacity ? fmtBytes(capacity) : "capacity —";
+  document.getElementById("drives-page-busy").textContent = busiest ? (busiest.label || busiest.name) : "—";
+  document.getElementById("drives-page-busy-sub").textContent = busiest ? `${Number(busiest.util_pct || 0).toFixed(1)}% util` : "util —";
+
+  document.getElementById("drives-list").innerHTML = disks.map((disk) => {
+    const total = state.driveTotals[disk.name] || {};
+    const temp = driveTemp(disk, temps);
+    const util = Math.max(0, Math.min(100, Number(disk.util_pct) || 0));
+    const tone = util >= 90 ? "bad" : util >= 75 ? "warn" : "";
+    const title = disk.label ? `${disk.label}` : disk.name;
+    const parts = (disk.partitions || []).map((part) => (
+      `${part.name} ${fmtBytes(part.size_bytes || 0)}${part.mounts && part.mounts.length ? ` · ${part.mounts.join(", ")}` : ""}`
+    )).join(" · ");
+    const meta = [
+      ["Model", disk.model || "—"],
+      ["Vendor", disk.vendor || "—"],
+      ["Firmware", disk.firmware || "—"],
+      ["Serial", disk.serial || "—"],
+      ["Type", disk.kind || "—"],
+      ["Size", disk.size_bytes ? fmtBytes(disk.size_bytes) : "—"],
+      ["Temp", temp == null ? "—" : `${Number(temp).toFixed(1)} °C`],
+      ["Scheduler", disk.scheduler || "—"],
+      ["Queue", disk.nr_requests ?? "—"],
+      ["In flight", disk.inflight ?? "—"],
+      ["Read ahead", disk.read_ahead_kb == null ? "—" : `${disk.read_ahead_kb} KB`],
+      ["Write cache", disk.write_cache || "—"],
+      ["Logical block", disk.logical_block ? `${disk.logical_block} B` : "—"],
+      ["Physical block", disk.physical_block ? `${disk.physical_block} B` : "—"],
+      ["TRIM", disk.discard_max_bytes ? fmtBytes(disk.discard_max_bytes) : "no"],
+      ["Reads", disk.reads ?? "—"],
+      ["Writes", disk.writes ?? "—"],
+      ["Read total", fmtBytes(disk.read_bytes || 0)],
+      ["Write total", fmtBytes(disk.write_bytes || 0)],
+      ["24h read", fmtBytes(total.read_bytes || 0)],
+      ["24h write", fmtBytes(total.write_bytes || 0)],
+    ];
+    return `<article class="drive-card">
+      <h3>${title}${disk.label ? ` <span class="sub">${disk.name}</span>` : ""}</h3>
+      <small>${fmtRate(disk.read_bps)} read · ${fmtRate(disk.write_bps)} write · ${Number(disk.read_iops || 0).toFixed(0)} / ${Number(disk.write_iops || 0).toFixed(0)} IOPS</small>
+      <div class="progress ${tone}"><span style="width:${util}%"></span></div>
+      <div class="drive-meta">${meta.map(([label, value]) => `<div><small>${label}</small><strong>${value}</strong></div>`).join("")}</div>
+      ${parts ? `<div class="drive-parts"><small>Partitions</small><div>${parts}</div></div>` : ""}
+    </article>`;
+  }).join("") || "No drives reported";
+
+  const filesystems = data.disk_usage || [];
+  document.getElementById("drives-filesystems").innerHTML = filesystems.length
+    ? filesystems.map((fs) => {
+        const pct = Math.max(0, Math.min(100, Number(fs.used_pct) || 0));
+        const tone = pct >= 90 ? "bad" : pct >= 80 ? "warn" : "";
+        return `<div class="fs-row">
+          <div class="fs-name">
+            <strong>${fs.mount}</strong>
+            <small>${fs.device}${fs.fstype ? ` · ${fs.fstype}` : ""}</small>
+            <div class="progress ${tone}"><span style="width:${pct}%"></span></div>
+          </div>
+          <div class="fs-stats">${fmtFs(fs.used)}/${fmtFs(fs.total)} - ${fmtFs(fs.free)} free</div>
+        </div>`;
+      }).join("")
+    : "Waiting for first capacity refresh";
+
+  renderDrivesLiveCharts();
+  if (state.lastHistory) renderDrivesHistory(state.lastHistory);
+}
+
+function renderDrivesLiveCharts() {
+  const sparks = driveLivePoints();
+  const timestamps = sparks.map((point) => point.ts);
+  drawChart(document.getElementById("drives-live-io"), {
+    timestamps,
+    yFormat: fmtRate,
+    series: [
+      { label: "Read", values: sparks.map((point) => point.disk_read_bps), color: COLORS.read },
+      { label: "Write", values: sparks.map((point) => point.disk_write_bps), color: COLORS.write },
+    ],
+    hoverDetails: (index) => diskLines((sparks[index] || {}).disks),
+  });
+  const names = [...new Set(sparks.flatMap((point) => (point.disks || []).map((disk) => disk.name)).filter(Boolean))];
+  const palette = [COLORS.read, COLORS.write, COLORS.down, COLORS.up, COLORS.cpu, COLORS.mem];
+  drawChart(document.getElementById("drives-live-util"), {
+    timestamps,
+    fill: false,
+    yFormat: (value) => `${Math.round(value)}%`,
+    series: names.map((name, index) => ({
+      label: name,
+      values: sparks.map((point) => {
+        const disk = (point.disks || []).find((item) => item.name === name);
+        return disk ? disk.util_pct : null;
+      }),
+      color: palette[index % palette.length],
+    })),
+  });
+}
+
+function renderDrivesHistory(history) {
+  const system = history.system || [];
+  drawChart(document.getElementById("drives-page-hist"), {
+    timestamps: system.map((p) => p.ts),
+    yFormat: fmtRate,
+    series: [
+      { label: "Read", values: system.map((p) => p.disk_read_bps), color: COLORS.read },
+      { label: "Write", values: system.map((p) => p.disk_write_bps), color: COLORS.write },
+    ],
+    hoverDetails: (index) => diskLines(disksAtTime(system[index] && system[index].ts)),
+  });
+}
+
 function showPage(page) {
-  state.page = page === "cpu" || page === "ram" || page === "network" ? page : "home";
+  state.page = page === "cpu" || page === "ram" || page === "network" || page === "drives" ? page : "home";
   els.pageHome.hidden = state.page !== "home";
   els.pageCpu.hidden = state.page !== "cpu";
   els.pageRam.hidden = state.page !== "ram";
   els.pageNetwork.hidden = state.page !== "network";
+  els.pageDrives.hidden = state.page !== "drives";
   document.querySelectorAll(".sidebar a").forEach((link) => {
     link.classList.toggle("active", link.dataset.page === state.page);
   });
@@ -1241,6 +1370,7 @@ function showPage(page) {
     if (state.page === "cpu") renderCpuHistory(state.lastHistory);
     else if (state.page === "ram") renderRamHistory(state.lastHistory);
     else if (state.page === "network") renderNetworkHistory(state.lastHistory);
+    else if (state.page === "drives") renderDrivesHistory(state.lastHistory);
     else loadHistory();
   }
 }
@@ -1249,6 +1379,7 @@ function pageFromHash() {
   if (location.hash === "#cpu") return "cpu";
   if (location.hash === "#ram") return "ram";
   if (location.hash === "#network") return "network";
+  if (location.hash === "#drives") return "drives";
   return "home";
 }
 
@@ -1266,6 +1397,10 @@ function renderLive(payload) {
   }
   if (state.page === "network") {
     renderNetworkPage(data);
+    return;
+  }
+  if (state.page === "drives") {
+    renderDrivesPage(payload);
     return;
   }
   const sparks = payload.sparklines || [];
@@ -1500,6 +1635,7 @@ async function loadHistory() {
     if (state.page === "cpu") renderCpuHistory(history);
     if (state.page === "ram") renderRamHistory(history);
     if (state.page === "network") renderNetworkHistory(history);
+    if (state.page === "drives") renderDrivesHistory(history);
   } catch (_err) {
     // History will fill in after the first samples land in PostgreSQL.
   }

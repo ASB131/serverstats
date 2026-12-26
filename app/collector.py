@@ -83,7 +83,7 @@ class Collector:
         self.prev_cpu: tuple[int, int] | None = None
         self.prev_cpu_cores: dict[str, tuple[int, int]] = {}
         self.cpu_static: dict[str, Any] | None = None
-        self.prev_disk: dict[str, tuple[int, int, float]] = {}
+        self.prev_disk: dict[str, dict[str, float]] = {}
         self.prev_net: dict[str, tuple[int, int, int, int, int, int, float]] = {}
         self.prev_proc: dict[int, tuple[int, float]] = {}
         self.proc_cpu_hist: dict[tuple[int, str], deque[tuple[float, float]]] = {}
@@ -1407,7 +1407,8 @@ class Collector:
             lines = _read_lines(os.path.join(HOST_PROC, "diskstats"))
         except OSError:
             return []
-        current: dict[str, tuple[int, int, float]] = {}
+        current: dict[str, dict[str, float]] = {}
+        mounts = self._mounts()
         for line in lines:
             parts = line.split()
             if len(parts) < 14:
@@ -1417,17 +1418,37 @@ class Collector:
                 continue
             if _is_partition(name):
                 continue
+            reads = int(parts[3])
             sectors_read = int(parts[5])
+            writes = int(parts[7])
             sectors_written = int(parts[9])
-            current[name] = (sectors_read, sectors_written, now)
+            inflight = int(parts[11])
+            io_ticks = int(parts[12])
+            discards = int(parts[14]) if len(parts) > 14 else 0
+            sectors_discarded = int(parts[16]) if len(parts) > 16 else 0
+            current[name] = {
+                "reads": float(reads),
+                "writes": float(writes),
+                "sectors_read": float(sectors_read),
+                "sectors_written": float(sectors_written),
+                "io_ticks": float(io_ticks),
+                "ts": now,
+            }
             prev = self.prev_disk.get(name)
             read_bps = 0.0
             write_bps = 0.0
+            read_iops = 0.0
+            write_iops = 0.0
+            util_pct = 0.0
             if prev:
-                dt = now - prev[2]
+                dt = now - prev["ts"]
                 if dt > 0:
-                    read_bps = max(0.0, (sectors_read - prev[0]) * 512 / dt)
-                    write_bps = max(0.0, (sectors_written - prev[1]) * 512 / dt)
+                    read_bps = max(0.0, (sectors_read - prev["sectors_read"]) * 512 / dt)
+                    write_bps = max(0.0, (sectors_written - prev["sectors_written"]) * 512 / dt)
+                    read_iops = max(0.0, (reads - prev["reads"]) / dt)
+                    write_iops = max(0.0, (writes - prev["writes"]) / dt)
+                    util_pct = max(0.0, min(100.0, (io_ticks - prev["io_ticks"]) / (dt * 10.0)))
+            details = self._drive_sysfs(name)
             disks.append(
                 {
                     "name": name,
@@ -1436,6 +1457,16 @@ class Collector:
                     "write_bps": write_bps,
                     "read_bytes": sectors_read * 512,
                     "write_bytes": sectors_written * 512,
+                    "read_iops": read_iops,
+                    "write_iops": write_iops,
+                    "util_pct": util_pct,
+                    "inflight": inflight,
+                    "reads": reads,
+                    "writes": writes,
+                    "discards": discards,
+                    "discard_bytes": sectors_discarded * 512,
+                    **details,
+                    "partitions": self._drive_partitions(name, mounts),
                 }
             )
         self.prev_disk = current
@@ -1444,6 +1475,92 @@ class Collector:
             disk["label"] = labels.get(disk["name"], "")
         disks.sort(key=lambda item: item["name"])
         return disks
+
+    def _sysfs_text(self, *parts: str) -> str:
+        try:
+            return _read_text(os.path.join(HOST_SYS, *parts)).strip()
+        except OSError:
+            return ""
+
+    def _sysfs_int(self, *parts: str) -> int | None:
+        raw = self._sysfs_text(*parts)
+        if not raw:
+            return None
+        try:
+            return int(raw.split()[0])
+        except ValueError:
+            return None
+
+    def _drive_sysfs(self, name: str) -> dict[str, Any]:
+        sectors = self._sysfs_int("block", name, "size") or 0
+        rotational = self._sysfs_text("block", name, "queue", "rotational")
+        scheduler = self._sysfs_text("block", name, "queue", "scheduler")
+        current_scheduler = ""
+        if "[" in scheduler and "]" in scheduler:
+            current_scheduler = scheduler.split("[", 1)[1].split("]", 1)[0]
+        elif scheduler:
+            current_scheduler = scheduler.split()[0]
+        kind = "HDD" if rotational == "1" else "SSD"
+        if name.startswith("nvme"):
+            kind = "NVMe"
+        elif name.startswith("vd") or name.startswith("xvd"):
+            kind = "virtual"
+        model = self._sysfs_text("block", name, "device", "model") or self._sysfs_text("block", name, "device", "name")
+        return {
+            "size_bytes": sectors * 512,
+            "model": model,
+            "vendor": self._sysfs_text("block", name, "device", "vendor"),
+            "firmware": self._sysfs_text("block", name, "device", "rev") or self._sysfs_text("block", name, "device", "firmware_rev"),
+            "serial": self._sysfs_text("block", name, "device", "serial"),
+            "kind": kind,
+            "rotational": rotational == "1",
+            "removable": self._sysfs_text("block", name, "removable") == "1",
+            "read_only": self._sysfs_text("block", name, "ro") == "1",
+            "scheduler": current_scheduler,
+            "logical_block": self._sysfs_int("block", name, "queue", "logical_block_size"),
+            "physical_block": self._sysfs_int("block", name, "queue", "physical_block_size"),
+            "nr_requests": self._sysfs_int("block", name, "queue", "nr_requests"),
+            "read_ahead_kb": self._sysfs_int("block", name, "queue", "read_ahead_kb"),
+            "write_cache": self._sysfs_text("block", name, "queue", "write_cache"),
+            "discard_max_bytes": self._sysfs_int("block", name, "queue", "discard_max_bytes") or 0,
+        }
+
+    def _drive_partitions(self, name: str, mounts: list[dict[str, str]]) -> list[dict[str, Any]]:
+        base = os.path.join(HOST_SYS, "block", name)
+        try:
+            entries = os.listdir(base)
+        except OSError:
+            return []
+        mount_by_dev: dict[str, list[str]] = {}
+        for mount in mounts:
+            block = self._resolve_block(mount["device"])
+            if not block:
+                continue
+            mount_by_dev.setdefault(block, []).append(mount["mount"])
+        rows: list[dict[str, Any]] = []
+        for entry in sorted(entries):
+            part_dir = os.path.join(base, entry)
+            if not os.path.exists(os.path.join(part_dir, "partition")):
+                continue
+            sectors = self._sysfs_int("block", name, entry, "size") or 0
+            rows.append(
+                {
+                    "name": entry,
+                    "size_bytes": sectors * 512,
+                    "mounts": mount_by_dev.get(entry, []),
+                    "read_only": self._sysfs_text("block", name, entry, "ro") == "1",
+                }
+            )
+        if not rows and mount_by_dev.get(name):
+            rows.append(
+                {
+                    "name": name,
+                    "size_bytes": (self._sysfs_int("block", name, "size") or 0) * 512,
+                    "mounts": mount_by_dev.get(name, []),
+                    "read_only": self._sysfs_text("block", name, "ro") == "1",
+                }
+            )
+        return rows
 
     def _disk_labels(self) -> dict[str, str]:
         grouped: dict[str, list[str]] = {}

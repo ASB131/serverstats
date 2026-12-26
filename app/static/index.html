@@ -15,6 +15,7 @@
         <a href="#cpu" data-page="cpu">CPU</a>
         <a href="#ram" data-page="ram">RAM</a>
         <a href="#network" data-page="network">Network</a>
+        <a href="#drives" data-page="drives">Drives</a>
       </nav>
     </aside>
     <main>
@@ -792,6 +793,86 @@
             </thead>
             <tbody id="net-containers"></tbody>
           </table>
+        </section>
+      </div>
+
+      <div id="page-drives" hidden>
+        <section class="cpu-overall" id="drives-overview">
+          <div>
+            <small>Read</small>
+            <strong id="drives-page-read">—</strong>
+            <span class="sub" id="drives-page-read-sub">IOPS —</span>
+          </div>
+          <div>
+            <small>Write</small>
+            <strong id="drives-page-write">—</strong>
+            <span class="sub" id="drives-page-write-sub">IOPS —</span>
+          </div>
+          <div>
+            <small>Drives</small>
+            <strong id="drives-page-count">—</strong>
+            <span class="sub" id="drives-page-count-sub">capacity —</span>
+          </div>
+          <div>
+            <small>Busiest</small>
+            <strong id="drives-page-busy">—</strong>
+            <span class="sub" id="drives-page-busy-sub">util —</span>
+          </div>
+        </section>
+        <p class="cpu-model" id="drives-page-summary">Kernel counters and sysfs only. No SMART scans.</p>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Disk I/O</h2>
+              <p class="hint">Read and write over the last 5 minutes</p>
+            </div>
+          </div>
+          <div class="legend">
+            <span><i class="swatch read"></i>Read</span>
+            <span><i class="swatch write"></i>Write</span>
+          </div>
+          <canvas id="drives-live-io" class="cpu-wide-chart" height="180"></canvas>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Utilisation</h2>
+              <p class="hint">Time each drive spent busy over the last 5 minutes</p>
+            </div>
+          </div>
+          <canvas id="drives-live-util" class="cpu-wide-chart" height="180"></canvas>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>24 hour history</h2>
+              <p class="hint">Stored in PostgreSQL, last 24 hours</p>
+            </div>
+          </div>
+          <canvas id="drives-page-hist" class="cpu-wide-chart" height="180"></canvas>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Drives</h2>
+              <p class="hint">Model, size, queue, live rates, and kernel I/O counters</p>
+            </div>
+          </div>
+          <div id="drives-list" class="drive-list"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Filesystems</h2>
+              <p class="hint">Mounted capacity refreshes every 60 seconds while this page is open</p>
+            </div>
+          </div>
+          <div id="drives-filesystems" class="fs-list">Waiting for first capacity refresh</div>
         </section>
       </div>
     </main>

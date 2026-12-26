@@ -325,6 +325,22 @@ th.sortable:hover, th.sortable.sorted { color: var(--text); }
 th.sortable.sorted.desc::after { content: " ↓"; }
 th.sortable.sorted.asc::after { content: " ↑"; }
 
+.drive-list { display: flex; flex-direction: column; gap: 14px; }
+.drive-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--panel-2);
+}
+.drive-card h3 { margin-bottom: 4px; }
+.drive-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px 12px;
+  margin-top: 10px;
+}
+.drive-meta small { display: block; }
+.drive-parts { margin-top: 10px; }
 .fs-list { display: flex; flex-direction: column; gap: 14px; }
 .fs-row {
   display: grid;
