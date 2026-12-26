@@ -1572,11 +1572,13 @@ class Collector:
             if os.path.exists(dev_link):
                 device_path = os.path.realpath(dev_link)
                 device = device_path.replace("/sys/devices/", "devices/", 1) if "/sys/devices/" in device_path else ""
+            drive_label = self._hwmon_disk_label(entry) if name == "drivetemp" else ""
             chips.append(
                 {
                     "hwmon": entry,
                     "name": name,
                     "device": device,
+                    "drive_label": drive_label,
                     "fans": fans,
                     "pwms": pwms,
                     "temps": temps,

@@ -439,20 +439,72 @@ th.sortable.sorted.asc::after { content: " ↑"; }
   text-align: right;
 }
 .fan-chip-list { display: flex; flex-direction: column; gap: 12px; }
-.fan-chip-card {
+.fan-sensor-card {
   border: 1px solid var(--line);
   border-radius: 12px;
-  padding: 12px 14px;
-  background: var(--panel-2);
+  padding: 14px 16px;
+  background: #fff;
+  box-shadow: var(--shadow);
 }
-.fan-chip-card h3 { margin: 0 0 8px; font-size: 0.95rem; }
-.fan-chip-grid {
+.fan-sensor-card h3 {
+  margin: 0 0 12px;
+  font-size: 1rem;
+}
+.fan-sensor-card h3 small {
+  color: var(--muted);
+  font-weight: 500;
+  margin-left: 6px;
+}
+.fan-sensor-cols {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: 14px;
 }
 @media (max-width: 860px) {
-  .fan-chip-grid { grid-template-columns: 1fr; }
+  .fan-sensor-cols { grid-template-columns: 1fr; }
+}
+.fan-drive-table { width: 100%; }
+.fan-cpu-package {
+  margin: 0 0 12px;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.fan-cpu-package strong { font-size: 1.35rem; }
+.fan-cpu-package small { color: var(--muted); }
+.fan-cpu-cores {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 720px) {
+  .fan-cpu-cores { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.fan-cpu-core {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--panel-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.fan-cpu-core small { color: var(--muted); font-size: 0.72rem; }
+.fan-sensor-card-misc .fan-misc-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+}
+.fan-misc-sensor {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.fan-misc-sensor span { color: var(--muted); font-weight: 600; }
+#fans-status-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@media (max-width: 640px) {
+  #fans-status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .drive-list { display: flex; flex-direction: column; gap: 12px; }
 .drive-card {
